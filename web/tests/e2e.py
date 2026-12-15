@@ -48,7 +48,7 @@ import uuid
 from pathlib import Path
 
 import httpx
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import Error as PWError, expect, sync_playwright
 
 RESULTS: list[tuple[str, bool, str]] = []
 
@@ -219,6 +219,17 @@ def row(page, text):
     return page.locator(".row", has=page.locator(".t", has_text=text)).first
 
 
+def sheet_armed(page):
+    """The edit sheet arms its tap-to-edit and settles focus in its first frame; a tap or a check before that is not a user's."""
+    page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+
+def body_box(page, text):
+    """Bounding box of a row's text button. A sync can re-draw the rows just then (the old element has no box), so ask again."""
+    box = wait_for(lambda: row(page, text).locator(".body").bounding_box(), timeout=5, what=f"a box for the row {text!r}")
+    return box
+
+
 def synced(page, text):
     expect(row(page, text)).not_to_have_class("row pending", timeout=10000)
     expect(row(page, text)).to_have_class("row")
@@ -252,7 +263,8 @@ def esc_all(page):
 
 def history_settled(page):
     """Wait for a closed menu layer to give its history entry back; a reload or a new layer before that collides with it."""
-    page.wait_for_function("!document.querySelector('dialog[open]') && !history.state?.layer")
+    # polled with evaluate: wait_for_function(string) needs eval, which the page's CSP (no 'unsafe-eval') refuses
+    wait_for(lambda: page.evaluate("!document.querySelector('dialog[open]') && !history.state?.layer"), what="menu layer closed")
 
 
 def open_list(page, name):
@@ -696,8 +708,13 @@ def main():
                 expect(page.locator("#tabs [data-tab=next]")).to_have_count(1)
                 # row swipe (default mode): right ticks; left on a shopping row deletes
                 def swipe_row(text, dx):
-                    row(page, text).scroll_into_view_if_needed()
                     expect(row(page, text)).to_be_visible()
+                    for _ in range(10):  # a sync can re-draw the rows while one is scrolled to; look it up again
+                        try:
+                            row(page, text).scroll_into_view_if_needed(timeout=1000)
+                            break
+                        except PWError:
+                            page.wait_for_timeout(200)
                     bb = row(page, text).bounding_box()
                     x, y = bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2
                     page.mouse.move(x, y)
@@ -1165,6 +1182,7 @@ def main():
                 row(page, f"{t} see").locator("[data-act=edit]").click(position={"x": 3, "y": 3})  # the middle can be a link
                 sheet = page.locator("#dlg-edit")
                 expect(sheet).to_be_visible()
+                sheet_armed(page)
                 # read-only view first: links are anchors, the fields are not being edited
                 expect(sheet.locator(".sh-view[data-view=text] a.lnk")).to_have_attribute("href", url)
                 expect(sheet.locator(".sh-view[data-view=notes] a.lnk")).to_have_attribute("href", url)
@@ -1190,6 +1208,7 @@ def main():
                 expect(sheet).not_to_be_visible()
                 assert wait_for(lambda: (api.item(f"{t} see {url} now") or {}).get("notes") == "", what="notes cleared")
                 row(page, f"{t} see").locator("[data-act=edit]").click(position={"x": 3, "y": 3})  # the middle can be a link
+                sheet_armed(page)
                 ph = sheet.locator(".sh-vn.ph")
                 expect(ph).to_have_text("Notes")
                 ph.click()
@@ -1201,6 +1220,7 @@ def main():
                 try:
                     row(page, f"{t} see").locator("[data-act=edit]").click(position={"x": 3, "y": 3})
                     expect(sheet.locator(".sh-vt")).to_be_visible()
+                    sheet_armed(page)
                     page.keyboard.press("e")
                     expect(page.locator("#dlg-edit textarea.sh-text")).to_be_focused()
                     page.keyboard.press("Escape")
@@ -1749,6 +1769,8 @@ def main():
                 ctx.route("**/api/**", lambda route: route.abort("internetdisconnected"))
                 add(page, text)
                 expect(row(page, text)).to_have_class("row pending")
+                # the row shows at once; the durable write to the phone's database comes a moment later, and closing the page before it loses the task
+                wait_for(lambda: page.evaluate(STORED, text)["outbox"], what="offline task written to the outbox")
                 page.close()
                 p2 = ctx.new_page()
                 p2.goto(base)
@@ -2116,7 +2138,10 @@ def main():
                 page.click("#chips [data-more]")
                 expect(page.locator("#dlg-edit [data-act=sheet-done]")).to_have_count(0)
                 page.click("#dlg-edit [data-act=cancel]")
+                expect(page.locator("#dlg-edit")).not_to_be_visible()
                 fill_add(page, "")
+                blur_all(page)
+                page.wait_for_timeout(200)  # closing the sheet gives focus back to the add field, which can reopen quick-add after blur_all
                 blur_all(page)
                 row(page, text).locator("[data-act=edit]").click()
                 btn = page.locator("#dlg-edit [data-act=sheet-done]")
@@ -2406,6 +2431,7 @@ def main():
             check("shopping More...: sheet with store, Add", shop_more)
 
             def sheet_multi_store():
+                synced(page, "olives")  # the sync that follows the add re-draws the row; click only after it
                 row(page, "olives").locator("[data-act=edit]").click()
                 page.click("#dlg-edit [data-chip=store]")
                 page.click("#dlg-edit [data-pick=Hofer]")
@@ -2652,6 +2678,7 @@ def main():
                     pd.click("#sync-now")
                     pd.keyboard.press("Escape")
                     expect(row(pd, text)).to_have_count(0, timeout=10000)
+                    history_settled(pd)  # the closing menu is still going back in history; a reload then aborts
                     pd.reload()
                     expect(row(pd, text)).to_have_count(0)
                     ctx4.close()
@@ -2926,7 +2953,7 @@ def main():
                 assert httpx.get(base + "sw.js").text == orig, f"the server does not serve {sw_file}; pass its web directory with --web-dir"
                 try:
                     page.goto(base)
-                    page.wait_for_function("navigator.serviceWorker.controller !== null", timeout=15000)
+                    wait_for(lambda: page.evaluate("navigator.serviceWorker.controller !== null"), what="service worker controls the page")
                     page.evaluate("caches.open('zz-marker')")
                     page.evaluate("""() => {
                         sessionStorage.setItem('uplog', '[]');
@@ -3424,7 +3451,7 @@ def main():
                     api.c.patch(f"/api/items/{iid}", json={"focus": False}).raise_for_status()
                 gtd_reload()
                 gtd_open(f"GTD {tag}")
-                b = row(page, f"sp-s1 {tag}").locator(".body").bounding_box()
+                b = body_box(page, f"sp-s1 {tag}")
                 page.mouse.move(b["x"] + 40, b["y"] + b["height"] / 2)
                 page.mouse.down()
                 page.wait_for_timeout(700)
@@ -3434,7 +3461,7 @@ def main():
                 page.locator("#selbar [data-sel=focus]").click()
                 wait_for(lambda: {f"sp-s1 {tag}", f"sp-s2 {tag}"} <= set(gtd_focus()), what="selection bar puts both in Focus")
                 # all in Focus: the same button takes them out
-                b = row(page, f"sp-s1 {tag}").locator(".body").bounding_box()
+                b = body_box(page, f"sp-s1 {tag}")
                 page.mouse.move(b["x"] + 40, b["y"] + b["height"] / 2)
                 page.mouse.down()
                 page.wait_for_timeout(700)
