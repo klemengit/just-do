@@ -1,0 +1,85 @@
+#!/bin/bash
+# Deploy the newest v* tag of just-do from GitHub to todo. Run as root by todo-deploy.timer.
+# The chat and the assistant have their own repo and their own job (chat-deploy).
+# Installed at /usr/local/sbin/todo-deploy; see docs/deploy.md.
+set -euo pipefail
+
+REPO=${TODO_REPO:-}
+SRC=/srv/todo/src            # bare clone, tags only
+REL=/srv/todo/releases       # one folder per tag
+APP=/srv/todo/app            # symlink to the running release
+DATA=/srv/todo/data
+STATE=/var/lib/todo-deploy
+KEEP=5
+
+export GIT_SSH_COMMAND="ssh -i /srv/todo/.ssh/github_deploy -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/srv/todo/.ssh/known_hosts"
+as_todo() { runuser -u todo -- env HOME=/srv/todo GIT_SSH_COMMAND="$GIT_SSH_COMMAND" "$@"; }
+
+exec 9>/run/todo-deploy.lock
+flock -n 9 || exit 0
+mkdir -p "$STATE"
+
+if [ ! -d "$SRC" ]; then
+  [ -n "$REPO" ] || { echo "todo-deploy: set TODO_REPO=git@github.com:<you>/just-do.git for the first run" >&2; exit 1; }
+  as_todo git clone -q --bare "$REPO" "$SRC"
+fi
+as_todo git -C "$SRC" fetch -q --prune origin '+refs/tags/v*:refs/tags/v*'
+
+TAG=$(as_todo git -C "$SRC" tag -l 'v[0-9]*' | sort -V | tail -1)
+[ -n "$TAG" ] || exit 0
+CUR=""
+[ -L "$APP" ] && CUR=$(basename "$(readlink "$APP")")
+[ "$TAG" = "$CUR" ] && exit 0
+[ "$TAG" = "$(cat "$STATE/failed" 2>/dev/null)" ] && exit 0
+
+V=${TAG#v}
+echo "deploying $TAG (running: ${CUR:-manual})"
+fail() { echo "FAILED $TAG: $*"; echo "$TAG" > "$STATE/failed"; exit 1; }
+
+# Build the release next to the running one.
+D="$REL/$TAG"
+install -d -o todo -g todo "$REL"
+rm -rf "$D"
+as_todo mkdir "$D"
+as_todo sh -c "git -C '$SRC' archive '$TAG' server web mcp | tar -x -C '$D'" || fail "git archive"
+rm -rf "$D/web/tests"
+grep -q "VERSION = '$V'" "$D/web/todo/sw.js" || fail "web/todo/sw.js VERSION is not $V"
+(cd "$D/server" && as_todo uv sync -q --frozen --no-dev) || fail "uv sync"
+
+# Back up the database.
+B="$DATA/todo.db.bak-$(date +%F-%H%M)-$TAG"
+(umask 077; as_todo "$D/server/.venv/bin/python" -c 'import sqlite3,sys; s=sqlite3.connect(sys.argv[1]); d=sqlite3.connect(sys.argv[2]); s.backup(d); d.close()' "$DATA/todo.db" "$B") || fail "backup"
+
+# First run: the hand-deployed folder becomes a release.
+if [ -d "$APP" ] && [ ! -L "$APP" ]; then
+  mv "$APP" "$REL/manual-$(date +%F)"
+  ln -s "$REL/manual-$(date +%F)" "$APP"
+fi
+PREV=$(readlink "$APP")
+
+health() {
+  for _ in $(seq 20); do
+    sleep 1
+    python3 - "$V" 2>/dev/null <<'EOF' && return 0
+import sys, urllib.request
+b = urllib.request.urlopen("http://127.0.0.1:8000/todo/sw.js", timeout=3).read().decode()
+sys.exit(0 if f"VERSION = '{sys.argv[1]}'" in b else 1)
+EOF
+  done
+  return 1
+}
+
+ln -sfn "$D" "$APP.new" && mv -T "$APP.new" "$APP"
+systemctl restart todo
+if ! health; then
+  ln -sfn "$PREV" "$APP.new" && mv -T "$APP.new" "$APP"
+  systemctl restart todo
+  fail "health check, rolled back to $(basename "$PREV")"
+fi
+rm -f "$STATE/failed"
+echo "deployed $TAG, backup $B"
+
+# Keep the newest releases, never the running one.
+ls -1dt "$REL"/*/ | tail -n +$((KEEP + 1)) | while read -r d; do
+  [ "${d%/}" = "$D" ] || rm -rf "$d"
+done

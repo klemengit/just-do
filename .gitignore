@@ -1,0 +1,6 @@
+server/dev.db*
+.venv/
+__pycache__/
+server/dev.log
+.pytest_cache/
+web/calendar/tests/screenshots/

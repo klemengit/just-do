@@ -1,0 +1,54 @@
+/* Admin app: tokens, buttons, menus and the login screen come from ../todo/style.css; this file is the layout. */
+.admin-page { overflow-y: auto; padding-left: 0; } /* style.css gives body a sidebar gap on wide screens */
+.admin { max-width: 880px; margin: 0 auto; padding: calc(env(safe-area-inset-top) + 16px) 16px calc(32px + env(safe-area-inset-bottom)); }
+.admin-top { display: flex; align-items: center; gap: 12px; }
+.admin-top h1 { margin: 0; font-size: 28px; font-weight: 800; letter-spacing: -.02em; flex: 1; }
+.admin-top .who { color: var(--muted); font-size: 14px; }
+.admin h2 { margin: 28px 0 10px; font-size: 18px; display: flex; align-items: center; gap: 8px; }
+.admin h3 { margin: 20px 0 8px; font-size: 15px; color: var(--muted); }
+.ad-count:not(:empty) { font-size: 12px; font-weight: 700; background: var(--tint-soft); color: var(--tint); border-radius: 999px; padding: 1px 8px; }
+.cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.ad-card { background: var(--surface); border-radius: var(--r-md); box-shadow: var(--shadow-1); padding: 12px 14px; }
+.ad-row { display: flex; align-items: center; gap: 10px; }
+.ad-empty { color: var(--muted); font-size: 14px; padding: 4px 2px; }
+.what { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.nm { font-weight: 600; font-size: 15px; overflow-wrap: anywhere; }
+.nm i { font-style: normal; font-size: 11px; font-weight: 700; color: var(--tint); background: var(--tint-soft); border-radius: 6px; padding: 1px 6px; margin-left: 6px; }
+.ad-meta { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.pend-code { font-size: 26px; font-weight: 800; letter-spacing: .06em; font-variant-numeric: tabular-nums; margin: 6px 0 2px; }
+.btns { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.btn.sm { min-height: 36px; padding: 0 16px; font-size: 14px; }
+.btn.sm.primary { flex: none; }
+.route { font-size: 11px; font-weight: 700; border-radius: 999px; padding: 1px 8px; background: var(--surface-2); color: var(--fg-2); }
+.route.public { background: color-mix(in srgb, var(--warn) 18%, transparent); color: var(--warn); }
+.sum { margin: 0 0 8px; font-size: 13.5px; }
+.si-days { width: 100%; border-collapse: collapse; padding: 4px 14px; font-size: 13.5px; }
+.si-days th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; padding: 6px 8px; }
+.si-days td { padding: 6px 8px; border-top: 1px solid var(--line); vertical-align: top; }
+.si-days .bar { display: inline-block; height: 8px; border-radius: 4px; background: var(--warn); vertical-align: middle; }
+.si-days .paths { display: block; }
+#signins-events { padding: 4px 14px; max-height: 420px; overflow-y: auto; }
+.si-ev { min-height: 40px; flex-wrap: wrap; gap: 6px 10px; }
+.si-ev + .si-ev { border-top: 1px solid var(--line); }
+.si-ev .nm { flex: 1; min-width: 80px; font-size: 14px; }
+.si-ev .when { white-space: nowrap; }
+.kind { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 7px; background: var(--surface-2); color: var(--fg-2); min-width: 64px; text-align: center; }
+.kind.fail, .kind.locked, .kind.rejected { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.kind.approved, .kind.ok { background: var(--tint-soft); color: var(--tint); }
+.dev-group { margin-bottom: 12px; }
+.dev-group h3 { margin: 0 0 6px; }
+.dev-group .ad-card { padding: 4px 14px; }
+.dev-group .ad-row { min-height: 52px; }
+.dev-group .ad-row + .ad-row { border-top: 1px solid var(--line); }
+.user-card .acts { margin-top: 10px; }
+.user-card .link-btn { min-height: 32px; padding: 0 12px; font-size: 13px; border-radius: 16px; background: var(--surface-2); }
+.user-card .link-btn.danger { color: var(--danger); }
+.user-card form { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; }
+.user-card form input, .user-card form select { min-height: 36px; border-radius: 10px; padding: 0 10px; border: 1px solid var(--line); background: var(--surface-2); }
+.add-user { max-width: 420px; }
+.add-user .field input { width: 100%; min-height: 44px; }
+.toast[hidden] { display: none; }
+@media (max-width: 520px) {
+  .ad-row.pend { flex-wrap: wrap; }
+  .ad-row.pend .btns { width: 100%; }
+}

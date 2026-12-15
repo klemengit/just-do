@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f4f5f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0e0f13" media="(prefers-color-scheme: dark)">
+<title>Admin</title>
+<script src="../todo/errlog.js" data-base="../"></script>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="../todo/icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="../todo/icons/icon-192.png">
+<link rel="stylesheet" href="../todo/style.css">
+<link rel="stylesheet" href="admin.css">
+<script type="module" src="app.js"></script>
+</head>
+<body class="admin-page">
+<section id="login" class="login" hidden>
+  <div class="hero">
+    <img src="../todo/icons/icon.svg" alt="" width="72" height="72">
+    <h1>Admin</h1>
+    <p>Sign-ins, devices and users. Only on the tailnet.</p>
+  </div>
+  <form id="login-form" class="login-card">
+    <label>Username<input name="username" autocomplete="username" autocapitalize="none" required></label>
+    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+    <p id="login-error" class="error" role="alert"></p>
+    <button class="btn primary big" type="submit">Log in</button>
+  </form>
+</section>
+
+<div id="app" class="admin" hidden>
+  <header class="admin-top">
+    <h1>Admin</h1>
+    <span id="who" class="who"></span>
+    <button id="logout" class="link-btn" type="button">Log out</button>
+  </header>
+  <p id="note" class="msg warn" role="alert" hidden></p>
+
+  <section aria-labelledby="h-pending">
+    <h2 id="h-pending">Pending sign-ins <span id="pending-n" class="ad-count"></span></h2>
+    <ul id="pending" class="cards"></ul>
+  </section>
+
+  <section aria-labelledby="h-signins">
+    <h2 id="h-signins">Sign-in attempts</h2>
+    <p id="signins-summary" class="ad-meta sum"></p>
+    <div id="signins-days"></div>
+    <h3>Recent</h3>
+    <div id="signins-events" class="ad-card"></div>
+  </section>
+
+  <section aria-labelledby="h-devices">
+    <h2 id="h-devices">Devices</h2>
+    <div id="devices"></div>
+  </section>
+
+  <section aria-labelledby="h-users">
+    <h2 id="h-users">Users</h2>
+    <ul id="users" class="cards"></ul>
+    <h3>Add user</h3>
+    <form id="add-form" class="ad-card add-user">
+      <p id="add-error" class="msg warn" role="alert" hidden></p>
+      <label class="field">Username<input name="username" autocapitalize="none" required></label>
+      <label class="field">Display name<input name="display_name"></label>
+      <label class="field">Password<input name="password" type="password" autocomplete="new-password" required></label>
+      <button type="submit" class="btn primary">Add user</button>
+    </form>
+  </section>
+</div>
+<div id="toast" class="toast" role="status" hidden></div>
+</body>
+</html>

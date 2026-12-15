@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape>
+            <solid android:color="@color/qa_surface2" />
+            <corners android:radius="999dp" />
+        </shape>
+    </item>
+    <item android:gravity="end|center_vertical" android:end="10dp" android:width="16dp" android:height="16dp"
+        android:drawable="@drawable/ic_caret" />
+</layer-list>

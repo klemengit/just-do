@@ -1,0 +1,24 @@
+<resources>
+    <style name="Theme.TodoAdd" parent="Theme.Material3.DayNight.NoActionBar" />
+
+    <style name="Theme.TodoAdd.Dialog" parent="Theme.Material3.DayNight.Dialog">
+        <item name="android:windowCloseOnTouchOutside">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">0.4</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.InputMethod</item>
+        <item name="colorPrimary">@color/qa_accent</item>
+        <item name="colorOnPrimary">@color/qa_on_accent</item>
+        <item name="colorControlActivated">@color/qa_accent</item>
+    </style>
+
+    <style name="Theme.TodoAdd.Sheet" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowAnimationStyle">@android:style/Animation.InputMethod</item>
+        <item name="android:windowSoftInputMode">adjustResize</item>
+        <item name="colorPrimary">@color/qa_accent</item>
+        <item name="colorOnPrimary">@color/qa_on_accent</item>
+        <item name="colorControlActivated">@color/qa_accent</item>
+    </style>
+</resources>

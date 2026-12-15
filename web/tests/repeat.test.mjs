@@ -1,0 +1,51 @@
+// Unit tests for web/todo/repeat.js. Run: TZ=Europe/Ljubljana node web/tests/repeat.test.mjs
+import assert from 'node:assert/strict';
+import { nextOccurrence as nx, parseRule, describe, firstOccurrence, findRepeat } from '../todo/repeat.js';
+
+const T = '2026-11-16'; // Monday
+const eq = (rule, due, rem, exp, expRem = null, today = T) =>
+  assert.deepEqual(nx(rule, due, rem, today), { due: exp, remind_at: expRem }, `${rule} ${due}`);
+eq('d:1', '2026-11-16', null, '2026-11-17');
+eq('d:3', '2026-11-10', null, '2026-11-19');
+eq('w:1:mo', '2026-11-16', null, '2026-11-23');
+eq('w:1:mo,th', '2026-11-16', null, '2026-11-19');
+eq('w:2:mo,th', '2026-11-19', null, '2026-11-30');
+eq('w:2:mo', '2026-11-16', null, '2026-11-30');
+eq('w:1', '2026-11-12', null, '2026-11-19');
+eq('m:1:31', '2026-10-31', null, '2026-11-30');
+eq('m:1:31', '2026-11-30', null, '2026-12-31');
+eq('y:1', '2024-02-29', null, '2027-02-28');
+eq('d:1', null, null, '2026-11-17');
+eq('d:1', '2026-11-16', '2026-11-16T07:00:00Z', '2026-11-17', '2026-11-17T07:00:00Z');
+eq('d:1', '2026-03-28', '2026-03-28T07:00:00Z', '2026-03-29', '2026-03-29T06:00:00Z', '2026-03-28');
+assert.equal(parseRule('x:1'), null);
+assert.equal(parseRule('d:0'), null);
+assert.equal(parseRule('d:366'), null);
+assert.equal(parseRule('w:1:xx'), null);
+assert.deepEqual(parseRule('w:2:th,mo').days, ['mo', 'th']);
+assert.equal(describe('d:1'), 'Daily');
+assert.equal(describe('w:2:mo,th'), 'Every 2 weeks · Mon, Thu');
+assert.equal(describe('m:1'), 'Monthly');
+assert.equal(describe('y:1'), 'Yearly');
+assert.equal(firstOccurrence('w:1:th,fr', T), '2026-11-19');
+assert.equal(firstOccurrence('w:1:mo', T), T);
+assert.equal(firstOccurrence('d:3', T), T);
+const fr = (t) => findRepeat(t)?.rule ?? null;
+assert.equal(fr('Water plants every 3 days'), 'd:3');
+assert.equal(fr('x every day'), 'd:1');
+assert.equal(fr('x daily'), 'd:1');
+assert.equal(fr('x every week'), 'w:1');
+assert.equal(fr('x Weekly'), 'w:1');
+assert.equal(fr('x every monday'), 'w:1:mo');
+assert.equal(fr('x every mon, thu'), 'w:1:mo,th');
+assert.equal(fr('x every mon and thu'), 'w:1:mo,th');
+assert.equal(fr('x every 2 weeks'), 'w:2');
+assert.equal(fr('x every other week'), 'w:2');
+assert.equal(fr('x every month'), 'm:1');
+assert.equal(fr('x yearly'), 'y:1');
+assert.equal(fr('x every year'), 'y:1');
+assert.equal(fr('x every 400 days'), null);
+assert.equal(fr('everyday things'), null);
+assert.equal(fr('x monday'), null);
+assert.equal(findRepeat('Water plants every 3 days').phrase, 'every 3 days');
+console.log('repeat tests passed');

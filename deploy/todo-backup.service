@@ -1,0 +1,14 @@
+[Unit]
+Description=Copy the todo server database from the VPS
+After=network-online.target
+# The laptop may have no network yet when it wakes up: try again every 5 minutes, at most 6 times.
+StartLimitIntervalSec=3600
+StartLimitBurst=6
+
+[Service]
+Type=oneshot
+# Edit the path to where the repo lives.
+ExecStart=%h/just-do/deploy/todo-backup
+Restart=on-failure
+RestartSec=300
+Nice=10

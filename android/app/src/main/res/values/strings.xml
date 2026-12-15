@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Todo add</string>
+    <string name="tile_label">Todo add</string>
+    <string name="widget_description">Add an item to a list</string>
+</resources>

@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="icon_bg">#2E7D5B</color>
+    <color name="widget_bg">#2E7D5B</color>
+    <color name="widget_text">#FFFFFF</color>
+
+    <color name="widget_label">#FFFFFF</color>
+    <color name="qa_hl">#334F46E5</color>
+    <color name="qa_surface">#FFFFFF</color>
+    <color name="qa_surface2">#ECEEF3</color>
+    <color name="qa_surface3">#E2E5EC</color>
+    <color name="qa_field">#F6F7FA</color>
+    <color name="qa_fg">#12131A</color>
+    <color name="qa_fg2">#3B3F4C</color>
+    <color name="qa_muted">#737889</color>
+    <color name="qa_line">#12141F12</color>
+    <color name="qa_accent">#4F46E5</color>
+    <color name="qa_on_accent">#FFFFFF</color>
+    <color name="list_0">#4F46E5</color>
+    <color name="list_1">#7C3AED</color>
+    <color name="list_2">#DB2777</color>
+    <color name="list_3">#E0452B</color>
+    <color name="list_4">#EA7A0C</color>
+    <color name="list_5">#16A34A</color>
+    <color name="list_6">#0D9488</color>
+    <color name="list_7">#0284C7</color>
+</resources>

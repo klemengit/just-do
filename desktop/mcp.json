@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "todo": {
+      "command": "uv",
+      "args": ["run", "--directory", "${TODO_REPO}/mcp", "todo-mcp"],
+      "env": {
+        "TODO_URL": "${TODO_URL}",
+        "TODO_USER": "${TODO_USER}",
+        "TODO_PASSWORD": "${TODO_PASSWORD}"
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "id": "/admin/",
+  "name": "Todo admin",
+  "short_name": "Admin",
+  "description": "Approve sign-ins, devices and users",
+  "start_url": "/admin/",
+  "scope": "/admin/",
+  "display": "standalone",
+  "background_color": "#0e0f13",
+  "theme_color": "#17191f",
+  "icons": [
+    { "src": "/todo/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/todo/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/todo/icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}
