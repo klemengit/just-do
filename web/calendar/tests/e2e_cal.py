@@ -2,10 +2,11 @@
 
 Run against a running server with two accounts ("ana" is used), for example:
     uv run --with playwright --with httpx python web/calendar/tests/e2e_cal.py \
-        --base http://127.0.0.1:8791 --user ana --password pw-ana --shots DIR
+        --base http://127.0.0.1:8791 --web-dir /path/to/served/web --user ana --password pw-ana --shots DIR
 Screenshots use the built-in mock data (/calendar/?mock=1).
 """
 import argparse
+import os
 import re
 import sys
 import tempfile
@@ -27,7 +28,7 @@ def check(name, fn):
         print(f"PASS  {name}  ({time.time() - t0:.1f} s)")
     except Exception as e:  # noqa: BLE001
         results.append((name, False))
-        print(f"FAIL  {name}: {str(e).splitlines()[0] if str(e) else repr(e)}")
+        print(f"FAIL  {name}: {" | ".join(str(e).splitlines()[:12]) if str(e) else repr(e)}")
 
 
 def rect(page, sel):
@@ -41,7 +42,10 @@ def overlap(a, b):
 def set_pref(page, key, on):
     page.click("#me-btn")
     expect(page.locator("#dlg-settings")).to_be_visible()
+    page.click("#dlg-settings [data-page=onehand]")  # settings are a list of subpages
     page.click(f"#dlg-settings [data-pref={key}] [data-v={'true' if on else 'false'}]")
+    page.keyboard.press("Escape")  # back to the settings list
+    expect(page.locator("#dlg-settings [data-page=onehand]")).to_be_visible()
     page.keyboard.press("Escape")
     expect(page.locator("#dlg-settings")).not_to_be_visible()
 
@@ -269,6 +273,9 @@ def desktop_tests(p, a, out):
             H = page.evaluate("__cal.S.H")
             c1 = col_box(1)
             drag_to(b["x"] + 10, b["y"] + 10, c1["x"] + 10, b["y"] + 10 - H)  # next day, one hour earlier
+            # a repeating event asks which events change; "All events" shifts the whole series
+            expect(page.locator("#dlg-scope")).to_be_visible()
+            page.click("#dlg-scope [data-scope=all]")
             expect(page.locator("#toast")).to_contain_text("Event moved")
             page.wait_for_timeout(800)
             e = server_events(page)[names["rep"]]
@@ -508,6 +515,9 @@ def main():
     ap.add_argument("--password", required=True)
     ap.add_argument("--user2")  # accepted so the todo e2e wrapper script can run this file
     ap.add_argument("--password2")
+    ap.add_argument("--web-dir", default=os.environ.get("TODO_WEB_DIR") or str(Path(__file__).resolve().parent.parent.parent),
+                    help="web directory the server serves; the Update app check edits calendar/sw.js in it "
+                         "(default: $TODO_WEB_DIR, else this repo's web/)")
     ap.add_argument("--shots", default="", help="directory for phone screenshots (skipped if empty)")
     a = ap.parse_args()
     tag = uuid.uuid4().hex[:6]
@@ -633,9 +643,12 @@ def main():
             html = page.evaluate("[...document.documentElement.classList]")
             assert "bottom-bar" in html and "fab-left" in html, html
             page.click("#me-btn")
+            page.click("#dlg-settings [data-page=onehand]")
             for k in ("bottomBar", "fabLeft"):
                 expect(page.locator(f"#dlg-settings [data-pref={k}] [data-v=true]")).to_have_attribute("aria-pressed", "true")
             page.keyboard.press("Escape")
+            page.keyboard.press("Escape")
+            expect(page.locator("#dlg-settings")).not_to_be_visible()
         check("both settings persist after reload", persists)
 
         def tap_targets():
@@ -646,11 +659,11 @@ def main():
         check("tap targets at least 40px tall", tap_targets)
 
         def create_event():
-            page.click("#fab")
-            expect(page.locator("#dlg-edit")).to_be_visible()
-            page.fill("#dlg-edit input.ttl", title)
-            page.click("#dlg-edit .sh-go")
-            expect(page.locator("#dlg-edit")).not_to_be_visible()
+            page.click("#fab")  # opens the text quick-add; no date in the text = next full hour today
+            expect(page.locator("#dlg-quick")).to_be_visible()
+            page.fill("#dlg-quick input.ttl", title)
+            page.click("#dlg-quick .sh-go")
+            expect(page.locator("#dlg-quick")).not_to_be_visible()
             expect(page.locator(".ag-row", has_text=title).first).to_be_visible()
         check("create event", create_event)
 
@@ -685,11 +698,11 @@ def main():
         check("back gesture closes one layer at a time", back_closes_one_layer)
 
         def backdrop_and_esc():
-            page.click(".ag-row >> nth=0")
+            page.click(".panel.cur .ag-row >> nth=0")  # not the inert neighbour panels
             expect(page.locator("#dlg-event")).to_be_visible()
             page.keyboard.press("Escape")
             expect(page.locator("#dlg-event")).not_to_be_visible()
-            page.click(".ag-row >> nth=0")
+            page.click(".panel.cur .ag-row >> nth=0")  # not the inert neighbour panels
             expect(page.locator("#dlg-event")).to_be_visible()
             page.mouse.click(195, 20)  # backdrop above the sheet
             expect(page.locator("#dlg-event")).not_to_be_visible()
@@ -724,7 +737,7 @@ def main():
         check("cleanup", cleanup)
 
         def update_app():
-            sw_file = Path(__file__).resolve().parent.parent / "sw.js"
+            sw_file = Path(a.web_dir).expanduser() / "calendar" / "sw.js"
             orig = sw_file.read_text()
             try:
                 page.goto(a.base + "/calendar/")
@@ -739,14 +752,16 @@ def main():
                         if (l[l.length - 1] !== el.textContent) { l.push(el.textContent); sessionStorage.setItem('uplog', JSON.stringify(l)); }
                     }).observe(document.body, { subtree: true, childList: true, characterData: true });
                 }""")
-                sw_file.write_text(orig.replace("const VERSION = '", "const VERSION = '9.9.9-test-", 1))
                 page.click("#me-btn")
+                page.click("#dlg-settings [data-page=app]")
+                sw_file.write_text(orig.replace("const VERSION = '", "const VERSION = '9.9.9-test-", 1))
                 with page.expect_navigation(timeout=20000):
                     page.click("#dlg-settings [data-act=reload-app]")
                 log = page.evaluate("JSON.parse(sessionStorage.getItem('uplog'))")
                 assert any(re.fullmatch(r"Downloading \d+/\d+", t) for t in log), f"no progress shown: {log}"
                 assert "zz-marker" in page.evaluate("caches.keys()"), "caches were wiped"
                 page.click("#me-btn")
+                page.click("#dlg-settings [data-page=app]")
                 expect(page.locator("#app-version")).to_have_text(re.compile(r"9\.9\.9-test-"), timeout=5000)
             finally:
                 sw_file.write_text(orig)
