@@ -3451,6 +3451,8 @@ def main():
                     api.c.patch(f"/api/items/{iid}", json={"focus": False}).raise_for_status()
                 gtd_reload()
                 gtd_open(f"GTD {tag}")
+                expect(page.locator("#settings-btn")).to_have_attribute("data-state", "ok")
+                page.wait_for_timeout(500)  # the sync after the reload re-draws the rows and would clear a selection
                 b = body_box(page, f"sp-s1 {tag}")
                 page.mouse.move(b["x"] + 40, b["y"] + b["height"] / 2)
                 page.mouse.down()
