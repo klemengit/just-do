@@ -19,6 +19,7 @@ const HELP = [
   ['Shift+F10', 'Menu of the item (also right-click)'],
   ['u', 'Undo, while a toast with Undo is showing'],
   ['m', 'Move the item to another list'],
+  ['s', 'With rows selected in a shopping list: set one store for all of them'],
   ['o, Right / Left', 'Open or close the subtasks of a project (o adds an item on a task without subtasks)'],
   ['Shift+A', 'Add a subtask to the task (a step in a project; on a plain task of the Inbox or Tasks: make it a project)'],
   ['q, o, i or a', 'Add an item (Esc closes it)'],
@@ -43,7 +44,7 @@ const HELP_ITEM = [
   ['Esc', 'Leave a field, then close the sheet'],
 ];
 
-export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet, openMenu, openSearch, moveItem, projectItem, taskMenu, stateKey, expandKey, addSubKey }) {
+export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet, openMenu, openSearch, moveItem, selStore, projectItem, taskMenu, stateKey, expandKey, addSubKey }) {
   let curId = null;
   let curIdx = 0;
   let pending = '';
@@ -182,6 +183,7 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
       if (!hit) { if (k === 'o') openAdd(); else used = false; }
     } else if (k === 'A') { const r = cursorRow(); if (r) addSubKey(r.dataset.id); else used = false; }
     else if (k === 'q' || k === 'i' || k === 'a') openAdd();
+    else if (k === 's' && S.sel) selStore();
     else if (k === 'p') { const r = cursorRow(); if (r) projectItem(r.dataset.id); else used = false; }
     else if (k === 'l' && cursorRow()) moveItem(curId);
     else if (k === 'l' || k === 'J') step(1);

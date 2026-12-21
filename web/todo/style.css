@@ -1164,3 +1164,8 @@ p.stuckmsg { margin: 4px 4px 10px; }
 /* Contexts: the places row on Next, and the place label on a row */
 .ctx-sw { margin: -4px 0 12px; }
 .row .tag.ctx-tag { font-size: 11px; padding: 1px 7px; }
+
+/* Selection bar: one store for all selected shopping items */
+.sel-store-new { padding: 8px 0 0; }
+.sel-store-new .sp-in { width: 100%; box-sizing: border-box; min-height: 44px; padding: 0 14px; border-radius: 12px; border: 0; background: var(--surface-2); color: var(--fg); font: inherit; font-size: 16px; }
+.sel-store-new .sp-in::placeholder { color: var(--muted); }

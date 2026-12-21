@@ -1622,6 +1622,10 @@ function selValidate(l = currentList()) {
   $('.dock').classList.toggle('selecting', on);
   $('#selbar').hidden = !on;
   $('#selbar [data-sel=focus]').hidden = !showFocus();
+  const store = on && selStoreable();
+  $('#selbar [data-sel=store]').hidden = !store;
+  if (store) { $('#selbar [data-sel=focus]').hidden = true; $('#selbar [data-sel=project]').hidden = true; }  // not for shopping items; keeps the bar narrow
+  else $('#selbar [data-sel=project]').hidden = false;
   if (on) {
     $('#sel-n').textContent = `${S.sel.size} selected`;
     const items = selItems();
@@ -1741,6 +1745,49 @@ async function selDelete() {
     for (const i of items) S.fresh.add(i.id);
     commit(items.map((i) => ({ entity: 'item', id: i.id, fields: { deleted: false } })));
   } });
+}
+
+/** The selection can get a store in one go: every selected item is in a shopping list (the lists grouped by store). */
+const selStoreable = () => { const its = selItems(); return its.length > 0 && its.every((i) => S.lists.get(i.list_id)?.kind === 'shopping'); };
+
+/** Selection bar, key s: pick one store (or "No store", or a new one) for every selected item. One change, one Undo. */
+function selStore() {
+  if (!selStoreable()) return;
+  const items = selItems();
+  const apply = async (name) => {
+    $('#dlg-lists').close();
+    const value = name ? joinStores([name]) : null;
+    const todo = items.filter((i) => (joinStores(splitStores(i.store)) || null) !== value);
+    S.sel = null;
+    if (!todo.length) { render(); return; }
+    await commit(todo.map((i) => ({ entity: 'item', id: i.id, fields: { store: value } })));
+    const what = todo.length === 1 ? clip(todo[0].text) : plural(todo.length, 'item', 'items');
+    toast(`${value ? `${value}: ` : 'No store: '}${what}`, { label: 'Undo', run: () => commit(todo.map((i) => ({ entity: 'item', id: i.id, fields: { store: i.store ?? null } }))) });
+  };
+  const known = storeInfo().known;
+  const have = new Set(S.storeSet.map((k) => k.toLowerCase()));
+  const names = [...S.storeSet, ...known.filter((k) => !have.has(k.toLowerCase())).slice(0, 8)];
+  const ul = h('ul', { class: 'menu', id: 'sel-store-list' }, [
+    h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-store-pick': '', onclick: () => apply(null) }, h('span', { class: 'name', text: 'No store' }))),
+    ...names.map((n) => h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-store-pick': n, onclick: () => apply(n) }, h('span', { class: 'name', text: n })))),
+  ]);
+  const input = h('input', { name: 'store', class: 'sp-in', autocomplete: 'off', placeholder: 'New store\u2026', 'aria-label': 'New store' });
+  input.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter') return;
+    e.preventDefault();
+    const t = input.value.trim().replace(/^@+/, '').replace(/,/g, ' ').trim();
+    if (t) apply(matchStore(t, known));
+  });
+  ul.addEventListener('keydown', (e) => {
+    const bs = [...ul.querySelectorAll('.menu-btn')];
+    const n = bs.indexOf(document.activeElement);
+    const d = e.key === 'ArrowDown' || e.key === 'j' ? 1 : e.key === 'ArrowUp' || e.key === 'k' ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    bs[(n + d + bs.length) % bs.length].focus();
+  });
+  openSheet('#dlg-lists', (body) => fill(body, h('h2', { text: `Store for ${plural(items.length, 'item', 'items')}` }), ul, h('div', { class: 'sel-store-new' }, input)));
+  if (LAPTOP.matches) ul.querySelector('.menu-btn')?.focus({ preventScroll: true });
 }
 
 function selMove() {
@@ -3773,7 +3820,7 @@ const review = initReview({ $, h, fill, S, icon, commit, toast, api, kvSet, open
   openProject: (id) => switchList(PROJECT_PREFIX + id, 1), freshKids: () => { KIDS = kidsMap(); } });
 initKeys({ $, h, fill, S, openReview: () => { if (S.review?.review_enabled !== false && !simple()) review.open(); }, openSearch, openMenu, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet,
   moveItem: (id) => { const i = S.items.get(id); if (i) moveSheet([i]); },
-  projectItem: (id) => { const i = S.items.get(id); if (i) projectSheet([i]); },
+  selStore, projectItem: (id) => { const i = S.items.get(id); if (i) projectSheet([i]); },
   taskMenu: (id, x, y, opts) => openTaskMenu(id, x, y, opts), stateKey, expandKey, addSubKey: startAddSub });
 $('#settings-btn').addEventListener('click', openMenu);
 $('#dock-menu').addEventListener('click', openMenu);
@@ -3877,6 +3924,7 @@ $('#items').addEventListener('focusout', (e) => {
     else if (a === 'done') selDone();
     else if (a === 'move') selMove();
     else if (a === 'project') selProject();
+    else if (a === 'store') selStore();
     else if (a === 'delete') selDelete();
     else if (a === 'focus') selFocus();
   });

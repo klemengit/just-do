@@ -5029,7 +5029,12 @@ def main():
                     wait_for(lambda: cx_srv(f"cx-any {tag}")["context"] == "ratece", what="context set from the menu")
                     # Clarify
                     me = cl_me()
+                    api.c.patch("/api/me", json={"lists_wizard_at": 1}).raise_for_status()
+                    for old in api.items():  # an empty Inbox, so Clarify starts at this item
+                        if old["list_id"] == me["inbox_id"] and not old["deleted"]:
+                            api.c.delete(f"/api/items/{old['id']}")
                     sub_add(f"cx-inbox {tag}", list_id=me["inbox_id"])
+                    gtd_reload()
                     gtd_open("Inbox")
                     page.locator("[data-act=clarify]").click()
                     dlg = cl_dlg()
@@ -5077,6 +5082,79 @@ def main():
                     page.set_viewport_size({"width": 390, "height": 844})
 
             check("contexts: phone layout; hidden in Simple style", cx_hidden_and_phone)
+
+            # ----- Bulk store in the selection bar -----
+            def bulk_store():
+                page.set_viewport_size({"width": 390, "height": 844})
+                shop_id = next(l["id"] for l in api.c.get("/api/lists").json() if l["name"] == shop)
+                texts = [f"bs-{k} {tag}" for k in "abc"]
+                for t in texts:
+                    api.c.post("/api/items", json={"id": str(uuid.uuid4()), "list_id": shop_id, "text": t}).raise_for_status()
+                api.c.post("/api/items", json={"id": str(uuid.uuid4()), "list_id": shop_id, "text": f"bs-d {tag}", "store": "Spar"}).raise_for_status()
+                gtd_reload()
+                open_list(page, shop)
+                nostore = page.locator("section.group[data-store='No store']")
+                for t in texts:
+                    expect(nostore.locator(".t", has_text=t)).to_have_count(1)
+
+                def lpress(text):
+                    body = row(page, text).locator(".body")
+                    body.evaluate("e => e.scrollIntoView({block: 'center'})")
+                    body.hover()
+                    page.mouse.down()
+                    page.wait_for_timeout(700)
+                    page.mouse.up()
+
+                lpress(texts[0])
+                for t in texts[1:]:
+                    row(page, t).locator(".body").click()
+                expect(page.locator("#sel-n")).to_have_text("3 selected")
+                btn = page.locator("#selbar [data-sel=store]")
+                expect(btn).to_be_visible()
+                box = page.locator("#selbar").bounding_box()
+                assert box["x"] >= 0 and box["x"] + box["width"] <= 390 + 1, box  # the bar fits
+                last = page.locator("#selbar [data-sel=delete]").bounding_box()
+                assert last["x"] + last["width"] <= 390, last
+                gtd_shot("store-bar.png")
+                btn.click()
+                expect(page.locator("#sel-store-list [data-store-pick='']")).to_be_visible()
+                expect(page.locator("#sel-store-list [data-store-pick=Lidl]")).to_be_visible()
+                gtd_shot("store-picker.png")
+                page.locator("#sel-store-list [data-store-pick=Lidl]").click()
+                wait_for(lambda: all(api.item(t)["store"] == "Lidl" for t in texts), what="three items in Lidl")
+                lidl = page.locator("section.group[data-store=Lidl]")
+                for t in texts:
+                    expect(lidl.locator(".t", has_text=t)).to_have_count(1)
+                    expect(nostore.locator(".t", has_text=t)).to_have_count(0)
+                expect(page.locator("#selbar")).to_be_hidden()
+                page.locator("#toast button").click()  # one Undo for all three
+                wait_for(lambda: all(not api.item(t)["store"] for t in texts), what="Undo clears the store")
+                # key s on a selection, a new store, then "No store" again
+                lpress(texts[0])
+                row(page, texts[1]).locator(".body").click()
+                page.keyboard.press("s")
+                page.locator("#sel-store-list").wait_for()
+                page.locator("#dlg-lists input[name=store]").fill("Tus")
+                page.locator("#dlg-lists input[name=store]").press("Enter")
+                wait_for(lambda: all(api.item(t)["store"] == "Tus" for t in texts[:2]), what="new store set with key s")
+                assert not api.item(texts[2])["store"]
+                lpress(texts[0])
+                page.locator("#selbar [data-sel=store]").click()
+                page.locator("#sel-store-list [data-store-pick='']").click()
+                wait_for(lambda: not api.item(texts[0])["store"], what="No store clears it")
+                # a list without stores: no Store button
+                api.c.post("/api/items", json={"id": str(uuid.uuid4()), "list_id": api.c.get("/api/me").json()["inbox_id"], "text": f"bs-in {tag}"}).raise_for_status()
+                gtd_reload()
+                open_list(page, "Inbox")
+                synced(page, f"bs-in {tag}")
+                lpress(f"bs-in {tag}")
+                expect(page.locator("#selbar")).to_be_visible()
+                expect(page.locator("#selbar [data-sel=store]")).to_be_hidden()
+                page.keyboard.press("s")
+                expect(page.locator("#sel-store-list")).to_have_count(0)
+                page.keyboard.press("Escape")
+
+            check("bulk store: select items in No store, set a store in one go (Undo, key s, new store); no button elsewhere", bulk_store)
 
             # ----- Phone layout -----
             ph = {}
