@@ -323,7 +323,9 @@ async def delete(creds: dict, cal_remote: str, remote: dict, client: httpx.Async
     """Delete the event, or its whole series when it is an occurrence of one."""
     eid = remote.get("series") or remote["id"]
     etag = None if force or remote.get("series") else remote.get("etag")
-    resp = await _send(client, creds, "DELETE", _ev_url(cal_remote, eid), "Google delete failed", etag=etag)
+    # sendUpdates=none: deleting (also the original of a move to another account) never mails the guests.
+    resp = await _send(client, creds, "DELETE", f"{_ev_url(cal_remote, eid)}?sendUpdates=none", "Google delete failed",
+                       etag=etag)
     if resp.status_code in (200, 204, 404, 410):
         return
     if resp.status_code == 412:
@@ -352,7 +354,9 @@ async def _patch(creds, cal_remote, eid, body, etag, what, client) -> dict:
 
 
 async def _delete_id(creds, cal_remote, eid, etag, client) -> None:
-    resp = await _send(client, creds, "DELETE", _ev_url(cal_remote, eid), "Google delete failed", etag=etag)
+    # sendUpdates=none: deleting (also the original of a move to another account) never mails the guests.
+    resp = await _send(client, creds, "DELETE", f"{_ev_url(cal_remote, eid)}?sendUpdates=none", "Google delete failed",
+                       etag=etag)
     if resp.status_code in (200, 204, 404, 410):
         return
     if resp.status_code == 412:

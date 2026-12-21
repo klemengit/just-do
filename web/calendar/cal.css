@@ -559,6 +559,14 @@ dialog.sheet:focus { outline: none; }
 .qa .sh-done:disabled { opacity: .4; }
 .qa .sh-go:disabled { opacity: .4; box-shadow: none; }
 .qa .ed-foot { margin-top: 4px; }
+.qa-cals { display: flex; align-items: center; gap: 8px; margin: 0 0 8px; }
+.qa-cals .sc-picks { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; overscroll-behavior-x: contain; margin: 0; padding: 5px; gap: 4px; border-radius: 10px; scrollbar-width: thin; }
+.qa-cals .sp { flex: none; min-height: 34px; padding: 0 11px; font-size: 14px; white-space: nowrap; }
+.qa-keys { display: none; flex: none; font-size: 12px; color: var(--muted); white-space: nowrap; }
+.qa-keys kbd { font: 600 12px ui-monospace, monospace; padding: 1px 6px; margin-right: 2px; border-radius: 5px; background: var(--tint-soft); border: 1px solid var(--line); color: var(--fg); }
+@media (hover: hover) and (pointer: fine) { .qa-keys { display: inline; } }
+.ed .ed-hint.msg { padding: 8px 12px; }
+.sheet-acts .btn.danger { color: var(--danger); }
 
 .cal-row { display: flex; align-items: center; gap: 4px; }
 .cal-row .menu-btn { flex: 1; min-width: 0; }

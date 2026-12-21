@@ -38,6 +38,7 @@ One-time browser install: uv run --with playwright playwright install chromium
 
 import argparse
 import datetime
+import json
 import os
 import re
 import sys
@@ -5947,6 +5948,391 @@ def main():
                     srv.shutdown()
 
             check("calendar: ICS feed with New events = Outlook opens Outlook with the event filled in", calendar_outlook_new_event)
+
+            # ----- calendar: quick add picks the calendar; events move to other calendars -----
+            def cal_env(label, *, many=0):
+                """A user with two local calendars (Mine, Other), an ICS feed with one event and New events = Outlook, and a fake Outlook."""
+                import datetime as dt
+                import http.server
+                import threading
+
+                day2 = (dt.date.today() + dt.timedelta(days=2)).strftime("%Y%m%d")
+
+                class Feed(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):  # noqa: N802
+                        body = ("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//e2e//EN\r\nBEGIN:VEVENT\r\nUID:feed1@e2e\r\n"
+                                f"DTSTAMP:20260101T000000Z\r\nDTSTART:{day2}T100000Z\r\nDTEND:{day2}T110000Z\r\nSUMMARY:Feed meeting {label}\r\n"
+                                "LOCATION:Room 4\r\nDESCRIPTION:Agenda\\nhttps://teams.microsoft.com/l/meetup-join/abc\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n").encode()
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/calendar")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *a):
+                        pass
+
+                srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Feed)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                u, pw = (a.user2, a.password2) if a.user2 else (a.user, a.password)
+                api = Api(a.base, u, pw)
+                now = int(time.time() * 1000)
+                env = {"u": u, "pw": pw, "api": api, "srv": srv, "hits": [], "day": dt.date.today() + dt.timedelta(days=2)}
+                names = {"mine": f"Mine {label}", "other": f"Other {label}"}
+                env["cal"] = {k: str(uuid.uuid4()) for k in names}
+                changes = [{"entity": "calendar", "id": env["cal"][k], "ts": now + i, "fields": {"name": n, "color": ["#059669", "#db2777"][i]}}
+                           for i, (k, n) in enumerate(names.items())]
+                for i in range(many):
+                    changes.append({"entity": "calendar", "id": str(uuid.uuid4()), "ts": now + 10 + i, "fields": {"name": f"Long calendar name {i} {label}", "color": "#2563eb"}})
+                api.c.post("/api/cal/sync", json={"since": 0, "pull": False, "changes": changes}).raise_for_status()
+                r = api.c.post("/api/cal/sources", json={"kind": "ics", "url": f"http://127.0.0.1:{srv.server_address[1]}/f.ics", "name": f"Feed {label}"})
+                assert r.status_code == 200, f"{r.status_code} {r.text} (start the server with TODO_ALLOW_PRIVATE_FETCH=1)"
+                env["src"] = r.json()
+                api.c.patch(f"/api/cal/sources/{env['src']['id']}", json={"create_in": "outlook"}).raise_for_status()
+                env["names"] = {**names, "feed": f"Feed {label}"}
+                return env
+
+            def cal_event(env, cal, title, **f):
+                """Add an event through the API; returns its id."""
+                eid = str(uuid.uuid4())
+                day = env["day"].isoformat()
+                fields = {"calendar_id": env["cal"][cal], "title": title, "all_day": False, "start": f"{day}T09:00:00Z", "end": f"{day}T10:00:00Z", "tz": "UTC", **f}
+                r = env["api"].c.post("/api/cal/sync", json={"since": 0, "pull": False, "changes": [
+                    {"entity": "event", "id": eid, "ts": int(time.time() * 1000), "fields": fields}]})
+                r.raise_for_status()
+                assert not r.json()["rejected"], r.json()["rejected"]
+                return eid
+
+            def cal_server_events(env):
+                r = env["api"].c.post("/api/cal/sync", json={"since": 0, "pull": True, "changes": []})
+                r.raise_for_status()
+                return {e["id"]: e for e in r.json()["events"]}
+
+            def cal_page(env, width=1440, height=900, mobile=False, scheme="light"):
+                kw = {"has_touch": True, "is_mobile": True} if mobile else {}
+                kw["color_scheme"] = scheme
+                ctx = fast(p.chromium.launch(headless=not a.headed).new_context(viewport={"width": width, "height": height}, **kw))
+
+                def fake_outlook(route):  # never load the real Outlook
+                    env["hits"].append(route.request.url)
+                    route.fulfill(status=200, content_type="text/html", body="<p>fake outlook</p>")
+
+                ctx.route("https://outlook.office.com/**", fake_outlook)
+                pl = ctx.new_page()
+                login(pl, base, env["u"], env["pw"])
+                pl.goto(root + "calendar/")
+                pl.wait_for_function("(n) => window.__cal && [...__cal.S.cals.values()].some((c) => c.name === n) && [...__cal.S.events.values()].some((e) => e.title.startsWith('Feed meeting'))",
+                                     arg=env["names"]["mine"], timeout=20000)
+                pl.wait_for_function("() => navigator.serviceWorker.controller", timeout=15000)  # the worker may reload the page once when it takes over
+                pl.wait_for_timeout(1500)
+                return ctx, pl
+
+            def cal_on(env, title):
+                """Wait until the server has the event `title` (not deleted) and return it."""
+                return wait_for(lambda: next((e for e in cal_server_events(env).values() if e["title"] == title and not e["deleted"]), None), what=f"event {title} on the server")
+
+            def calendar_quick_pick():
+                env = cal_env(f"qp {tag}", many=8)
+                n = env["names"]
+                ctx, pl = cal_page(env)
+                try:
+                    q = "#dlg-quick"
+                    ids = pl.evaluate("[...__cal.S.cals.values()].filter(c => !c.deleted && (c.writable !== false || c.create_in === 'outlook')).map(c => c.id)")
+                    pl.evaluate("__cal.openQuick()")
+                    pills = pl.locator(f"{q} .sc-picks button")
+                    expect(pills).to_have_count(len(ids))
+                    expect(pl.locator(f"{q} .sc-picks [aria-pressed=true]")).to_have_count(1)
+                    expect(pl.locator(f"{q} .qa-keys")).to_be_visible()  # the key is on screen on a laptop
+                    inp = pl.locator(f"{q} input[name=quick]")
+                    expect(inp).to_be_focused()
+                    # mouse: a click picks, the preview follows, focus goes back to the text field, Enter adds there
+                    inp.fill(f"Mouse pick {tag} tomorrow 14:00")
+                    pills.filter(has_text=n["other"]).click()
+                    expect(pills.filter(has_text=n["other"])).to_have_attribute("aria-pressed", "true")
+                    expect(pl.locator(f"{q} .qa-prev")).to_contain_text(n["other"])
+                    expect(inp).to_be_focused()
+                    pl.keyboard.press("Enter")
+                    expect(pl.locator(q)).not_to_be_visible()
+                    assert cal_on(env, f"Mouse pick {tag}")["calendar_id"] == env["cal"]["other"]
+                    # keyboard, without leaving the text field: Down / Up cycle, nothing is typed
+                    pl.evaluate("__cal.openQuick()")
+                    inp = pl.locator(f"{q} input[name=quick]")
+                    inp.fill(f"Key pick {tag} tomorrow 15:00")
+                    cur = pl.evaluate("[...document.querySelectorAll('#dlg-quick .sc-picks button')].findIndex(b => b.getAttribute('aria-pressed') === 'true')")
+                    pl.keyboard.press("ArrowDown")
+                    now = pl.evaluate("[...document.querySelectorAll('#dlg-quick .sc-picks button')].findIndex(b => b.getAttribute('aria-pressed') === 'true')")
+                    assert now == (cur + 1) % len(ids), (cur, now)
+                    pl.keyboard.press("ArrowUp")
+                    pl.keyboard.press("ArrowUp")
+                    now = pl.evaluate("[...document.querySelectorAll('#dlg-quick .sc-picks button')].findIndex(b => b.getAttribute('aria-pressed') === 'true')")
+                    assert now == (cur - 1) % len(ids), (cur, now)
+                    expect(inp).to_have_value(f"Key pick {tag} tomorrow 15:00")
+                    expect(inp).to_be_focused()
+                    for _ in range(len(ids)):  # walk to "Mine"
+                        if n["mine"] in pl.locator(f"{q} .sc-picks [aria-pressed=true]").inner_text():
+                            break
+                        pl.keyboard.press("ArrowDown")
+                    expect(pl.locator(f"{q} .sc-picks [aria-pressed=true]")).to_contain_text(n["mine"])
+                    pl.keyboard.press("Enter")
+                    expect(pl.locator(q)).not_to_be_visible()
+                    assert cal_on(env, f"Key pick {tag}")["calendar_id"] == env["cal"]["mine"]
+                    # Tab goes on to the pills; arrows or h / l move, Enter picks
+                    pl.evaluate("__cal.openQuick()")
+                    inp = pl.locator(f"{q} input[name=quick]")
+                    inp.fill(f"Tab pick {tag} tomorrow 16:00")
+                    inp.press("Tab")
+                    expect(pl.locator(f"{q} .sc-picks button").first).to_be_focused()
+                    pl.keyboard.press("ArrowRight")
+                    pl.keyboard.press("l")
+                    pl.keyboard.press("h")
+                    focused = pl.evaluate("[...document.querySelectorAll('#dlg-quick .sc-picks button')].indexOf(document.activeElement)")
+                    assert focused == 1, focused
+                    pl.keyboard.press("Enter")
+                    expect(pl.locator(f"{q} .sc-picks button").nth(1)).to_have_attribute("aria-pressed", "true")
+                    expect(pl.locator(f"{q} .sc-picks button").nth(1)).to_be_focused()  # a key press keeps the focus where it is
+                    # the Outlook calendar: the button and the preview say so
+                    pl.locator(f"{q} .sc-picks button", has_text=n["feed"]).click()
+                    expect(pl.locator(f"{q} .sh-go")).to_have_text("Open in Outlook")
+                    expect(pl.locator(f"{q} .qa-prev")).to_contain_text("(Outlook)")
+                    # More takes the picked calendar to the editor
+                    pl.locator(f"{q} .sc-picks button", has_text=n["other"]).click()
+                    expect(pl.locator(f"{q} .sh-go")).to_have_text("Add")
+                    pl.click(f"{q} .sh-done")
+                    expect(pl.locator("#dlg-edit .sc-picks[aria-label=Calendar] [aria-pressed=true]")).to_contain_text(n["other"])
+                    expect(pl.locator("#dlg-edit input[name=title]")).to_have_value(f"Tab pick {tag}")
+                    pl.keyboard.press("Escape")
+                    # the keys are in the help
+                    pl.keyboard.press("?")
+                    expect(pl.locator("#dlg-keys")).to_contain_text("previous / next calendar")
+                    pl.keyboard.press("Escape")
+                    # one calendar only: no pills
+                    pl.evaluate("""() => { const all = [...__cal.S.cals.values()].filter(c => c.writable !== false); all.slice(1).forEach(c => { c.deleted = true; });
+                        [...__cal.S.cals.values()].filter(c => c.create_in === 'outlook').forEach(c => { c.deleted = true; }); __cal.openQuick(); }""")
+                    expect(pl.locator(f"{q} input[name=quick]")).to_be_visible()
+                    expect(pl.locator(f"{q} .sc-picks")).to_have_count(0)
+                    expect(pl.locator(f"{q} .qa-keys")).to_have_count(0)
+                finally:
+                    ctx.close()
+                # phone, 390 px, many calendars, keyboard open
+                ctx, pl = cal_page(env, 390, 844, mobile=True)
+                try:
+                    pl.evaluate("__cal.openQuick()")
+                    expect(pl.locator(f"{q} .sc-picks")).to_be_visible()
+                    expect(pl.locator(f"{q} .qa-keys")).to_be_hidden()  # no hardware keys on a phone
+                    pl.set_viewport_size({"width": 390, "height": 420})  # the on-screen keyboard takes half the screen
+                    pl.fill(f"{q} input[name=quick]", f"Phone pick {tag} tomorrow 11:00")
+                    box = pl.locator(f"{q} .qa-cals").bounding_box()
+                    assert box["x"] >= 0 and box["x"] + box["width"] <= 390 + 1, box
+                    assert pl.evaluate("document.documentElement.scrollWidth") <= 390
+                    pk = pl.locator(f"{q} .sc-picks")
+                    assert pk.evaluate("e => e.scrollWidth > e.clientWidth"), "many calendars scroll sideways"
+                    assert pk.evaluate("e => e.getBoundingClientRect().height") < 90
+                    for sel in (f"{q} input[name=quick]", f"{q} .sc-picks", f"{q} .sh-go"):
+                        expect(pl.locator(sel)).to_be_in_viewport()
+                    b = pl.locator(f"{q} .sc-picks button", has_text=n["other"])
+                    b.scroll_into_view_if_needed()
+                    b.tap()
+                    expect(b).to_have_attribute("aria-pressed", "true")
+                    expect(pl.locator(f"{q} .qa-prev")).to_contain_text(n["other"])
+                    pl.locator(f"{q} .sh-go").tap()
+                    assert cal_on(env, f"Phone pick {tag}")["calendar_id"] == env["cal"]["other"]
+                finally:
+                    ctx.close()
+                    env["srv"].shutdown()
+
+            check("calendar: quick add picks the calendar by mouse and keys, also on 390 px", calendar_quick_pick)
+
+            def calendar_move_event():
+                env = cal_env(f"mv {tag}")
+                n, cal = env["names"], env["cal"]
+                ctx, pl = cal_page(env)
+                try:
+                    def edit_event(title):
+                        pl.evaluate("""(t) => { const ev = [...__cal.S.events.values()].find((e) => e.title === t && !e.deleted);
+                            __cal.openEdit({ inst: __cal.instances(ev.start.slice(0, 10), 2).find((x) => x.ev.id === ev.id) }); }""", title)
+                        expect(pl.locator("#dlg-edit")).to_be_visible()
+                        return pl.locator("#dlg-edit .sc-picks").first
+
+                    def has(eid):  # a new page load syncs: the event made through the API shows up
+                        safe_reload(pl)
+                        pl.wait_for_function("(id) => window.__cal && __cal.S.events.has(id)", arg=eid, timeout=15000)
+
+                    # local to local: still the plain change of calendar
+                    e1 = cal_event(env, "mine", f"Local move {tag}")
+                    has(e1)
+                    pills = edit_event(f"Local move {tag}")
+                    expect(pills.locator("[aria-pressed=true]")).to_contain_text(n["mine"])
+                    expect(pills.locator("button", has_text=n["feed"])).to_have_count(1)  # every calendar is a target now
+                    pills.locator("button", has_text=n["other"]).click()
+                    pl.click("#dlg-edit .sh-go")
+                    expect(pl.locator("#dlg-edit")).not_to_be_visible()
+                    wait_for(lambda: cal_server_events(env)[e1]["calendar_id"] == cal["other"] and e1, what="local move")
+                    assert [e for e in cal_server_events(env).values() if e["title"] == f"Local move {tag}" and not e["deleted"]][0]["move_from"] is None
+
+                    # to Outlook: "Open in Outlook", then the question; Esc keeps the event
+                    e2 = cal_event(env, "mine", f"Outlook keep {tag}")
+                    has(e2)
+                    pills = edit_event(f"Outlook keep {tag}")
+                    pills.locator("button", has_text=n["feed"]).click()
+                    expect(pl.locator("#dlg-edit .sh-go")).to_have_text("Open in Outlook")
+                    pl.click("#dlg-edit .sh-go")
+                    wait_for(lambda: pl.wait_for_timeout(50) or env["hits"], what="Outlook opened")
+                    assert f"subject=Outlook%20keep%20{tag.replace(' ', '%20')}" in env["hits"][-1], env["hits"][-1]
+                    ask = pl.locator("#dlg-delete")
+                    expect(ask).to_be_visible()
+                    expect(ask).to_contain_text("Did you save it in Outlook?")
+                    expect(ask.get_by_role("button", name="Keep it here")).to_be_focused()
+                    pl.keyboard.press("Escape")
+                    expect(ask).not_to_be_visible()
+                    assert not cal_server_events(env)[e2]["deleted"] and cal_server_events(env)[e2]["calendar_id"] == cal["mine"]
+                    # Yes deletes it here
+                    e3 = cal_event(env, "mine", f"Outlook yes {tag}")
+                    has(e3)
+                    edit_event(f"Outlook yes {tag}").locator("button", has_text=n["feed"]).click()
+                    pl.click("#dlg-edit .sh-go")
+                    expect(ask).to_be_visible()
+                    ask.get_by_role("button", name="Yes, delete it here").click()
+                    wait_for(lambda: cal_server_events(env)[e3]["deleted"], what="deleted after Yes")
+
+                    # a repeating event keeps the plain moves and says why
+                    e4 = cal_event(env, "mine", f"Repeating {tag}", repeat="d:1")
+                    has(e4)
+                    pills = edit_event(f"Repeating {tag}")
+                    expect(pills.locator("button", has_text=n["feed"])).to_have_count(0)
+                    expect(pills.locator("button", has_text=n["other"])).to_have_count(1)
+                    expect(pl.locator("#dlg-edit")).to_contain_text("Repeating events can't move to another account")
+                    pl.keyboard.press("Escape")
+
+                    # a Google calendar and a CalDAV one that exist in this browser only: the change that is sent
+                    sent = []
+
+                    def fake_sync(route):
+                        sent.append(route.request.post_data_json)
+                        route.fulfill(status=200, content_type="application/json", body=json.dumps(
+                            {"cursor": 1, "rejected": [], "calendars": [], "events": [], "users": []}))
+
+                    e5 = cal_event(env, "mine", f"To Google {tag}", location="Room 4", reminder=30)
+                    has(e5)
+                    pl.evaluate("""async () => { const { tx } = await import('/calendar/db.js');
+                        for (const [id, kind, name] of [['g-fake', 'google', 'Gcal fake'], ['d-fake', 'caldav', 'Dav fake']]) {
+                          const c = { id, name, color: '#ea580c', kind, source_id: 's-' + id, writable: true, owner: __cal.S.user.id, members: [__cal.S.user.id], deleted: false, hidden: false, my_color: null, rev: 1 };
+                          await tx(['calendars'], 'readwrite', async (s) => { s.calendars.put(c); }); __cal.S.cals.set(id, c); } }""")
+                    pl.evaluate("""(id) => { const e = __cal.S.events.get(id); e.meeting_url = 'https://meet.example.com/xyz'; e.notes = 'Agenda'; }""", e5)
+                    pl.route("**/api/cal/sync", fake_sync)
+                    pills = edit_event(f"To Google {tag}")
+                    pills.locator("button", has_text="Gcal fake").click()
+                    expect(pl.locator("#dlg-edit .sh-go")).to_have_text("Save")
+                    expect(pl.locator("#dlg-edit select[name=reminder]")).to_have_value("30")
+                    pl.click("#dlg-edit .sh-go")
+                    expect(pl.locator("#dlg-edit")).not_to_be_visible()
+                    wait_for(lambda: pl.wait_for_timeout(50) or any(c["fields"].get("move_from") for s in sent for c in s["changes"]), what="the move was sent")
+                    ch = next(c for s in sent for c in s["changes"] if c["fields"].get("move_from"))
+                    f = ch["fields"]
+                    assert f["move_from"] == e5 and f["calendar_id"] == "g-fake" and f["title"] == f"To Google {tag}", f
+                    assert f["location"] == "Room 4" and f["reminder"] == 30 and f["tz"] and f["start"].endswith("T09:00:00Z"), f
+                    assert "https://meet.example.com/xyz" in f["notes"] and f["notes"].startswith("Agenda"), f  # the link is kept in the notes
+                    assert not any(c["id"] == e5 for s in sent for c in s["changes"]), "the original is not touched by the client"
+                    # while the copy is on its way the original is not shown twice; when the push failed, it shows again
+                    shown = lambda: pl.evaluate("([t, d]) => __cal.instances(d, 3).filter((x) => x.ev.title === t).map((x) => x.ev.id)", [f"To Google {tag}", env["day"].isoformat()])
+                    assert shown() == [ch["id"]], shown()
+                    pl.evaluate("(id) => { __cal.S.events.get(id).sync_error = 'Move not finished, the original is kept.'; __cal.render(); }", ch["id"])
+                    assert sorted(shown()) == sorted([e5, ch["id"]]), shown()
+                    pl.unroute("**/api/cal/sync")
+                finally:
+                    ctx.close()
+                    env["srv"].shutdown()
+
+            check("calendar: an event moves to another calendar, also to Outlook (asks first)", calendar_move_event)
+
+            def calendar_copy_from_feed():
+                env = cal_env(f"cp {tag}")
+                n = env["names"]
+                ctx, pl = cal_page(env)
+                try:
+                    pl.evaluate("""(t) => { const ev = [...__cal.S.events.values()].find((e) => e.title === t);
+                        __cal.openEvent(__cal.instances(ev.start.slice(0, 10), 3).find((x) => x.ev.id === ev.id)); }""", f"Feed meeting cp {tag}")
+                    expect(pl.locator("#dlg-event .ro-note")).to_contain_text("Read-only")
+                    expect(pl.locator("#dlg-event .sheet-acts [data-act=copy]")).to_have_text("Copy to calendar…")
+                    pl.click("#dlg-event [data-act=copy]")
+                    expect(pl.locator("#dlg-event")).not_to_be_visible()
+                    ed = pl.locator("#dlg-edit")
+                    expect(ed).to_be_visible()
+                    expect(ed.locator("input[name=title]")).to_have_value(f"Feed meeting cp {tag}")
+                    expect(ed.locator("input[name=location]")).to_have_value("Room 4")
+                    assert "https://teams.microsoft.com/l/meetup-join/abc" in ed.locator("textarea[name=notes]").input_value()
+                    expect(ed.locator("input[name=sd]")).to_have_value(env["day"].isoformat())
+                    expect(ed.locator("input[name=stime]")).to_have_value(pl.evaluate("(d) => { const t = new Date(d + 'T10:00:00Z'); return String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); }", env["day"].isoformat()))
+                    pressed = ed.locator(".sc-picks[aria-label=Calendar] [aria-pressed=true]")
+                    expect(pressed).to_have_count(1)
+                    expect(pressed).not_to_contain_text(f"Feed cp {tag}")  # never the source
+                    ed.locator(".sc-picks button", has_text=n["other"]).click()
+                    pl.click("#dlg-edit .sh-go")
+                    expect(ed).not_to_be_visible()
+                    cp = wait_for(lambda: next((e for e in cal_server_events(env).values() if e["title"] == f"Feed meeting cp {tag}" and e["calendar_id"] == env["cal"]["other"]), None), what="copy on the server")
+                    assert "meetup-join" in cp["notes"] and cp["location"] == "Room 4", cp
+                    assert any(e["title"] == f"Feed meeting cp {tag}" and e["calendar_id"] != env["cal"]["other"] and not e["deleted"] for e in cal_server_events(env).values()), "the feed event stays"
+                finally:
+                    ctx.close()
+                    env["srv"].shutdown()
+
+            check("calendar: a read-only feed event is copied to another calendar", calendar_copy_from_feed)
+
+            def close_all(pl):
+                """Close the open sheets the way a user does (Esc, one by one): each one gives its history entry back."""
+                for _ in range(4):
+                    if not pl.locator("dialog[open]").count():
+                        return
+                    pl.keyboard.press("Escape")
+                    pl.wait_for_timeout(250)
+
+            def calendar_move_shots():
+                shots = os.environ.get("GTD_SHOTS")
+                if not shots:
+                    return
+                os.makedirs(shots, exist_ok=True)
+                env = cal_env(f"sh {tag}", many=8)
+                cal_event(env, "mine", f"Dentist {tag}", location="Room 4", notes="Bring the card")
+                cal_event(env, "mine", f"Standup {tag}", repeat="d:1")
+                try:
+                    for name, (w, hgt, mobile, scheme) in {"laptop": (1440, 900, False, "light"), "phone": (390, 844, True, "light"), "laptop-dark": (1440, 900, False, "dark")}.items():
+                        ctx, pl = cal_page(env, w, hgt, mobile, scheme)
+                        try:
+                            shot = lambda key: pl.screenshot(path=os.path.join(shots, f"move-{key}-{name}.png"))
+                            pl.evaluate("__cal.openQuick()")
+                            pl.fill("#dlg-quick input[name=quick]", "Dentist friday 14:00")
+                            pl.wait_for_timeout(300)
+                            shot("quick")
+                            if mobile:
+                                pl.set_viewport_size({"width": 390, "height": 420})
+                                pl.wait_for_timeout(300)
+                                shot("quick-keyboard")
+                                pl.set_viewport_size({"width": 390, "height": 844})
+                            close_all(pl)
+                            for title, key in ((f"Dentist {tag}", "edit"), (f"Standup {tag}", "edit-repeating")):
+                                pl.evaluate("""(t) => { const ev = [...__cal.S.events.values()].find((e) => e.title === t && !e.deleted);
+                                    __cal.openEdit({ inst: __cal.instances(ev.start.slice(0, 10), 2).find((x) => x.ev.id === ev.id) }); }""", title)
+                                pl.wait_for_timeout(400)
+                                shot(key)
+                                if key == "edit":
+                                    pl.locator("#dlg-edit .sc-picks").first.locator("button", has_text=env["names"]["feed"]).click()
+                                    pl.click("#dlg-edit .sh-go")
+                                    expect(pl.locator("#dlg-delete")).to_be_visible()
+                                    pl.wait_for_timeout(400)
+                                    shot("outlook-question")
+                                    pl.keyboard.press("Escape")
+                                close_all(pl)
+                            pl.evaluate("""(t) => { const ev = [...__cal.S.events.values()].find((e) => e.title.startsWith(t));
+                                __cal.openEvent(__cal.instances(ev.start.slice(0, 10), 3).find((x) => x.ev.id === ev.id)); }""", "Feed meeting")
+                            pl.wait_for_timeout(400)
+                            shot("readonly-copy")
+                        finally:
+                            ctx.close()
+                finally:
+                    env["srv"].shutdown()
+
+            check("calendar: screenshots of quick add, edit targets, the Outlook question and Copy (GTD_SHOTS)", calendar_move_shots)
+
+
 
 
 

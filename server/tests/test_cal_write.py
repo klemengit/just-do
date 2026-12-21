@@ -40,6 +40,7 @@ class FakeGoogle:
         self.fail: dict[str, tuple[int, str]] = {}  # method -> (status, body) for the next write
         self.log: list[tuple[str, str, str | None]] = []
         self.bodies: list[tuple[str, str | None, dict]] = []  # (method, id, JSON body) of PATCH and POST
+        self.send_updates: list[str | None] = []  # the sendUpdates parameter of every DELETE
 
     def stamp(self, e, when=None):
         self.n += 1
@@ -74,6 +75,8 @@ class FakeGoogle:
             return httpx.Response(200, json={"items": []})
         if req.method != "GET":
             self.log.append((req.method, eid, req.headers.get("If-Match")))
+            if req.method == "DELETE":
+                self.send_updates.append(req.url.params.get("sendUpdates"))
             if req.method in ("PATCH", "POST"):
                 self.bodies.append((req.method, eid, json.loads(req.content)))
             if req.method in self.fail:

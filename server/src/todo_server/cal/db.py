@@ -125,6 +125,9 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("cal_reminders_sent", "snooze_until", "INTEGER"),
     # create_in: ICS sources only. NULL = read-only feed, "outlook" = new events open in Outlook on the web.
     ("cal_sources", "create_in", "TEXT"),
+    # move_from: id of the event this one replaces in a move to another account (see sync.finish_move);
+    # set until the copy exists at its provider, then NULL.
+    ("events", "move_from", "TEXT"),
 ]
 CREATE_IN = ("outlook",)
 INDEXES = """
@@ -283,6 +286,7 @@ def event_json(row: sqlite3.Row) -> dict:
         "reminder_via": row["reminder_via"],
         "created_by": row["created_by"],
         "sync_error": row["push_error"],
+        "move_from": row["move_from"],
         "deleted": bool(row["deleted"]),
         "deleted_at": row["deleted_at"],
         "rev": row["rev"],

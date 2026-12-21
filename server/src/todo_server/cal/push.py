@@ -20,7 +20,7 @@ import os
 import httpx
 
 from .. import db
-from . import config, mirror, providers
+from . import config, mirror, providers, sync as cal_sync
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +115,8 @@ def _done(db_path, ev: dict, remote: dict | None, series: bool = False) -> None:
                 conn.execute("UPDATE events SET remote = ?, push = ?, push_next = 0 WHERE id = ?", (rj, op, ev["id"]))
             if series:
                 _release_series(conn, ev)
+            if ev.get("move_from") and remote is not None and ev["push"] in ("create", "update"):
+                cal_sync.finish_move(conn, ev["id"])  # the copy is at the provider: now the original may go
     finally:
         conn.close()
 
@@ -146,6 +148,8 @@ def _failed(db_path, ev: dict, error: str, retry: bool) -> None:
                     "UPDATE events SET push_tries = ?, push_next = ? WHERE id = ?", (tries, db.now_ms() + wait, ev["id"])
                 )
             else:
+                if ev.get("move_from"):
+                    error = f"Move not finished, the original is kept. {error}"
                 conn.execute(
                     "UPDATE events SET push_tries = ?, push_error = ?, rev = ? WHERE id = ?",
                     (tries, error[:300], db.bump_rev(conn), ev["id"]),

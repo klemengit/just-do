@@ -11,6 +11,7 @@ import { initPullDown } from './pulldown.js';
 import { setupUpdate } from './update.js';
 import { planQuick, describePlan, planToState } from './quickadd.js';
 import { outlookUrl, outlookDay } from './outlook.js';
+import { isNativeMove, moveTargets, withLinks, movingAway, cycle } from './move.js';
 import { createRange, moveRange, resizeEnd, shiftTimed } from './drag.js';
 import { clampH, defaultH, fitH, zoomAt, hourStep, wheelScale } from './zoom.js';
 import { awaitApproval, declined } from './signin.js';
@@ -165,7 +166,8 @@ const KIND = { local: '', google: 'Google', outlook: 'Outlook', caldav: 'CalDAV'
 
 /** Instances of shown calendars over `n` days from `start`. */
 function instances(start, n) {
-  const evs = [...S.events.values()].filter((e) => isShown(S.cals.get(e.calendar_id)));
+  const gone = movingAway(S.events.values());  // originals whose copy is on its way to another account
+  const evs = [...S.events.values()].filter((e) => isShown(S.cals.get(e.calendar_id)) && !gone.has(e.id));
   return expand(evs, midnight(start, S.tz), midnight(addDays(start, n), S.tz), S.tz);
 }
 /** Last day an instance covers (inclusive). */
@@ -920,8 +922,9 @@ function openEvent(x) {
       ? h('div', { class: 'sheet-acts' },
         h('button', { type: 'button', class: 'btn', onclick: () => askDelete(x) }, icon('trash'), 'Delete'),
         h('button', { type: 'button', class: 'btn primary', onclick: () => { closeSheet('#dlg-event'); openEdit({ inst: x }); } }, icon('edit'), 'Edit'))
-      : h('p', { class: 'ro-note' }, `Read-only${c && KIND[c.kind] ? `: synced from ${KIND[c.kind]}` : ''}.`,
-        outlookCal(c) && [' ', h('a', { href: outlookDay(x.startDate), target: '_blank', rel: 'noopener noreferrer', 'data-outlook': '', title: 'Opens this day in Outlook (o)', text: 'Open Outlook' })])));
+      : [h('p', { class: 'ro-note' }, `Read-only${c && KIND[c.kind] ? `: synced from ${KIND[c.kind]}` : ''}.`,
+        outlookCal(c) && [' ', h('a', { href: outlookDay(x.startDate), target: '_blank', rel: 'noopener noreferrer', 'data-outlook': '', title: 'Opens this day in Outlook (o)', text: 'Open Outlook' })]),
+      h('div', { class: 'sheet-acts' }, h('button', { type: 'button', class: 'btn', 'data-act': 'copy', onclick: () => copyToCalendar(x) }, icon('cal'), 'Copy to calendar…'))]));
 }
 
 // ---------- search ----------
@@ -945,7 +948,8 @@ function drawSearch(list, q) {
   const query = q.trim();
   if (!query) { fill(list, h('p', { class: 'srch-hint', text: 'Type words from a title, note, place or calendar name, or a date such as "next monday", "dec 5" or "5.12.".' })); return; }
   const day = parseDate(query, today());
-  const evs = [...S.events.values()].filter((e) => isShown(S.cals.get(e.calendar_id)));
+  const gone = movingAway(S.events.values());
+  const evs = [...S.events.values()].filter((e) => isShown(S.cals.get(e.calendar_id)) && !gone.has(e.id));
   const { upcoming, past } = searchEvents(evs, S.cals, query, Date.now(), S.tz);
   fill(list,
     day && h('li', null, h('button', { type: 'button', class: 'srch-row srch-go', onclick: () => { closeSheet('#dlg-search'); S.date = day; render(); } },
@@ -1129,6 +1133,33 @@ function defaultCalId() {
   return (lastCal && !lastCal.deleted && (lastCal.writable !== false || outlookCal(lastCal)) ? lastCal : writableCals().find((c) => isShown(c) && c.owner === S.user?.id) || writableCals().find(isShown) || writableCals()[0])?.id || null;
 }
 
+/**
+ * Calendar pills, used by the editor and quick add. `onPick(cal, event)` runs after a pick. The box has
+ * `pick(id)` (press a pill from code) and arrow keys: left/right or h/l move between the pills, Enter picks.
+ */
+function calPicker(cals, current, onPick) {
+  const box = h('div', { class: 'sc-picks', role: 'group', 'aria-label': 'Calendar' }, cals.map((c) => h('button', {
+    type: 'button', class: 'sp ct', style: { '--t': colorOf(c) }, 'data-cal': c.id, 'aria-pressed': String(c.id === current),
+    onclick: (e) => { box.pick(c.id); onPick(c, e); } }, h('span', { class: 'ldot' }), calLabel(c))));
+  box.pick = (id) => {
+    for (const b of box.children) {
+      const on = b.dataset.cal === id;
+      b.setAttribute('aria-pressed', String(on));
+      if (on) b.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    }
+  };
+  box.addEventListener('keydown', (e) => {
+    const k = { ArrowLeft: -1, h: -1, ArrowRight: 1, l: 1 }[e.key];
+    const at = [...box.children].indexOf(e.target);
+    if (e.ctrlKey || e.metaKey || e.altKey || e.isComposing || at < 0) return;
+    const to = e.key === 'Home' ? 0 : e.key === 'End' ? box.children.length - 1 : k ? Math.max(0, Math.min(box.children.length - 1, at + k)) : -1;
+    if (to < 0) return;
+    e.preventDefault();
+    box.children[to].focus();
+  });
+  return box;
+}
+
 function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
   const ev = inst ? S.events.get(inst.ev.id) || inst.ev : null;
   const nowMin = Math.ceil(dayMin(Date.now()) / 30) * 30;
@@ -1193,16 +1224,15 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
     const sw = h('button', { type: 'button', class: 'switch', role: 'switch', 'aria-checked': String(st.all_day), 'aria-label': 'All day',
       onclick: () => { st.all_day = !st.all_day; sw.setAttribute('aria-checked', String(st.all_day)); drawWhen(); } });
 
-    // An event stays with its account: a local one cannot move to a Google/CalDAV calendar, a CalDAV one cannot leave its
-    // calendar, a Google one can move to another writable calendar of the same Google account.
+    // An event can go to every calendar it may be written to. Inside an account the server moves it (local to local,
+    // Google to Google); anywhere else it is copied there and the original goes once the copy exists (see move.js).
+    // A repeating event, or one with guests, only gets the native moves.
     const here = ev && S.cals.get(ev.calendar_id);
-    const cals = !ev ? newEventCals()
-      : here?.kind === 'google' ? writableCals().filter((c) => c.id === here.id || (c.kind === 'google' && c.source_id === here.source_id))
-        : isRemote(here) ? [here] : writableCals().filter((c) => !isRemote(c));
-    const calBox = cals.length
-      ? h('div', { class: 'sc-picks' }, cals.map((c) => h('button', { type: 'button', class: 'sp ct', style: { '--t': colorOf(c) }, 'aria-pressed': String(c.id === st.cal),
-        onclick: (e) => { st.cal = c.id; for (const x of calBox.children) x.setAttribute('aria-pressed', String(x === e.currentTarget)); showRepeat(); showSmtp(); } },
-      h('span', { class: 'ldot' }), calLabel(c)))) : null;
+    const targets = ev ? moveTargets({ here, cals: newEventCals(), attendees: ev.attendees, repeating: inSeries(ev) }) : { cals: newEventCals(), note: null };
+    const cals = targets.cals;
+    const calBox = cals.length ? calPicker(cals, st.cal, (c) => { st.cal = c.id; showRepeat(); showSmtp(); }) : null;
+    const moveNote = targets.note && h('p', { class: 'msg ed-hint', text: targets.note });
+    const crossMove = () => !!ev && !!S.cals.get(st.cal) && !isNativeMove(here, S.cals.get(st.cal));
     // Shown while no calendar is picked (none yet, or only an Outlook one that was not the last pick).
     const calHint = h('p', { class: 'msg', text: 'A new calendar "Personal" will be created for this event.' });
 
@@ -1229,6 +1259,7 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
       remRow.hidden = ol;
       calHint.hidden = !!S.cals.get(st.cal);
       goBtn.textContent = ol ? 'Open in Outlook' : 'Save';
+      if (ev) repLbl.hidden = repBox.hidden = repLbl.hidden || crossMove();  // a copy in another account does not repeat
     };
     const drawRepeat = () => {
       const r = parseRule(st.repeat);
@@ -1268,10 +1299,10 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
       if (bad) { err.textContent = bad; err.hidden = false; return; }
       err.hidden = true;
       window.open(outlookUrl({ title: st.title.trim() || 'New event', allDay: st.all_day, sd: st.sd, ed: st.ed, stime: st.stime, etime: st.etime,
-        location: st.location.trim(), notes: st.notes }), '_blank', 'noopener');
+        location: st.location.trim(), notes: ev ? withLinks(st.notes, ev, S.cals.get(st.cal)) : st.notes }), '_blank', 'noopener');
       S.lastCal = st.cal;
       d.close();
-      toast(OUTLOOK_TOAST);
+      if (ev) askSavedInOutlook(ev.id); else toast(OUTLOOK_TOAST);  // a move: we can't see Outlook, so ask
     };
     const save = async (scope) => {
       if (saving || !d.open) return;  // a second tap or Enter while saving must not add the event again
@@ -1300,7 +1331,7 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
         h('label', { class: 'field' }, ttl),
         ttlHint,
         whenBox,
-        h('p', { class: 'ed-lbl', text: 'Calendar' }), calBox, calHint,
+        h('p', { class: 'ed-lbl', text: 'Calendar' }), calBox, moveNote, calHint,
         repLbl, repBox,
         remRow,
         smtpHint,
@@ -1316,9 +1347,9 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
   });
 }
 
-/** Text quick-add: one input, a live preview of what it understood, "More" opens the full editor. */
+/** Text quick-add: one input, a live preview of what it understood, the calendar, "More" opens the full editor. */
 function openQuick() {
-  const cal = defaultCalId();
+  let cal = defaultCalId();
   let plan = null, saving = false;
   const newId = uuid();  // one event per sheet, however often Add is pressed
   openSheet('#dlg-quick', (b) => {
@@ -1326,6 +1357,14 @@ function openQuick() {
     const prev = h('p', { id: 'qa-prev', class: 'qa-prev', 'aria-live': 'polite' });
     const more = h('button', { type: 'button', class: 'sh-done', text: 'More' });
     const add = h('button', { type: 'button', class: 'sh-go', text: 'Add', disabled: true });
+    // The calendar: pills under the preview (not shown with one choice). Up and Down in the text field pick the
+    // previous / next one; Tab goes on to the pills, where the arrows or h and l move and Enter picks.
+    const cals = newEventCals();
+    const picks = cals.length > 1 ? calPicker(cals, cal, (c, e) => {
+      cal = c.id;
+      update();
+      if (e.detail > 0 && LAPTOP.matches) inp.focus({ preventScroll: true });  // a click: back to typing; the phone keyboard stays closed
+    }) : null;
     const update = () => {
       const text = inp.value.trim();
       plan = text ? planQuick(text, new Date()) : null;
@@ -1335,6 +1374,7 @@ function openQuick() {
       fill(prev, plan ? [describePlan(plan), c ? ` · ${calLabel(c)}` : ' · Personal'] : 'Type a title with a day and time, like "Lunch friday 12".');
       prev.classList.toggle('none', !plan);
     };
+    const step = (dir) => { const id = cycle(cals.map((c) => c.id), cal, dir); if (id) { cal = id; picks.pick(id); update(); } };
     const go = async () => {
       if (!plan || saving || !$('#dlg-quick').open) return;
       if (outlookCal(S.cals.get(cal))) {  // before any await: window.open must stay in the user's gesture
@@ -1358,13 +1398,51 @@ function openQuick() {
       }
     };
     inp.addEventListener('input', update);
-    inp.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); go(); } });
+    inp.addEventListener('keydown', (e) => {
+      if (e.isComposing) return;
+      if (e.key === 'Enter') { e.preventDefault(); go(); }
+      else if (picks && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); step(e.key === 'ArrowDown' ? 1 : -1); }
+    });
     more.onclick = () => { if (!plan) return; const pf = planToState(plan, cal); closeSheet('#dlg-quick'); openEdit({ prefill: pf }); };
     add.onclick = go;
-    fill(b, h('div', { class: 'qa' }, h('label', { class: 'field' }, inp), prev, h('div', { class: 'ed-foot' }, more, add)));
+    fill(b, h('div', { class: 'qa' }, h('label', { class: 'field' }, inp), prev,
+      picks && h('div', { class: 'qa-cals' }, picks, h('span', { class: 'qa-keys', 'aria-hidden': 'true' }, h('kbd', { text: '↑' }), h('kbd', { text: '↓' }), ' calendar')),
+      h('div', { class: 'ed-foot' }, more, add)));
     update();
-    setTimeout(() => inp.focus(), 50);
+    setTimeout(() => { inp.focus(); picks?.pick(cal); }, 50);
   });
+}
+
+/**
+ * After "Open in Outlook" for an existing event: we can't see whether it was saved there, so ask before the
+ * original goes. Keep is the default (focus, Esc, a tap outside); only "Yes" deletes it here.
+ */
+function askSavedInOutlook(id) {
+  const ev = S.events.get(id);
+  if (!ev || ev.deleted) return;
+  const keep = h('button', { type: 'button', class: 'btn primary', text: 'Keep it here', onclick: () => closeSheet('#dlg-delete') });
+  const d = openSheet('#dlg-delete', (b) => fill(b,
+    h('h2', { text: 'Did you save it in Outlook?' }),
+    h('p', { class: 'msg', text: `"${evTitle(ev)}" stays here until you say so.` }),
+    h('div', { class: 'sheet-acts' },
+      h('button', { type: 'button', class: 'btn danger', text: 'Yes, delete it here', onclick: () => { closeSheet('#dlg-delete'); commitWithUndo(planDelete(S.events.get(id) || ev, null, null), 'Event deleted'); } }),
+      keep)));
+  setTimeout(() => keep.focus(), 0);
+  return d;
+}
+
+/** Copy of an event of a read-only calendar: the new-event form, filled in, for any calendar but the source. */
+function copyToCalendar(x) {
+  const ev = S.events.get(x.ev.id) || x.ev;
+  const other = (id) => id !== ev.calendar_id;
+  const def = defaultCalId();
+  const cal = def && other(def) ? def : newEventCals().find((c) => other(c.id) && isShown(c) && c.writable !== false)?.id
+    || newEventCals().find((c) => other(c.id))?.id || null;
+  closeSheet('#dlg-event');
+  openEdit({ date: x.startDate, prefill: {
+    title: ev.title || '', all_day: !!x.all_day, sd: x.startDate, ed: x.all_day ? addDays(x.endDate, -1) : x.endDate,
+    stime: x.all_day ? '09:00' : hm(x.start), etime: x.all_day ? '10:00' : hm(x.end),
+    location: ev.location || '', notes: withLinks(ev.notes, ev, null), cal } });
 }
 
 /** Error text when the dates and times of the editor state are not a valid event, else null. */
@@ -1406,6 +1484,13 @@ async function buildFields(ev, inst, st, scope) {
     const id = st.newId ||= uuid();
     changes.push({ entity: 'event', id, fields: { ...fields, tz: S.tz, exdates: [], created_by: S.user?.id ?? null },
       base: { id, deleted: false } });
+  } else if (!isNativeMove(S.cals.get(ev.calendar_id), S.cals.get(calId))) {
+    // Another account: a copy with `move_from`. The server deletes the original once the copy is at its provider.
+    const target = S.cals.get(calId);
+    const id = st.newId ||= uuid();
+    const links = target.kind === 'local' ? { url: ev.url ?? null, meeting_url: ev.meeting_url ?? null } : {};
+    changes.push({ entity: 'event', id, base: { id, deleted: false }, fields: { ...fields, ...links, notes: withLinks(st.notes, ev, target),
+      repeat: null, repeat_until: null, exdates: [], tz: ev.tz || S.tz, created_by: S.user?.id ?? null, move_from: ev.id } });
   } else {
     if (!st.all_day && ev.all_day) fields.tz = S.tz;
     if (isRemote(S.cals.get(ev.calendar_id))) { delete fields.repeat; delete fields.repeat_until; }

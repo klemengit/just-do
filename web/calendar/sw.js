@@ -2,11 +2,11 @@
 import { syncNow, AuthError, apiUrl } from './sync.js';
 import { kvGet } from './db.js';
 
-const VERSION = '0.90.0';
+const VERSION = '0.91.0';
 const SNOOZE_MIN = 10; // minutes the Snooze button postpones a reminder
 const CACHE = `cal-shell-v${VERSION}`;
 const SHELL = [
-  'index.html', 'errlog.js', 'cal.css', 'app.js', 'db.js', 'sync.js', 'expand.js', 'layout.js', 'drag.js', 'zoom.js', 'repeat.js', 'keys.js', 'search.js', 'pulldown.js', 'update.js', 'signin.js', 'devices.js', 'quickadd.js', 'outlook.js', '../todo/dates.js', '../todo/newver.js',
+  'index.html', 'errlog.js', 'cal.css', 'app.js', 'db.js', 'sync.js', 'expand.js', 'layout.js', 'drag.js', 'zoom.js', 'repeat.js', 'keys.js', 'search.js', 'pulldown.js', 'update.js', 'signin.js', 'devices.js', 'quickadd.js', 'outlook.js', 'move.js', '../todo/dates.js', '../todo/newver.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/badge-96.png', 'icons/icon-512.png', 'icons/maskable-192.png', 'icons/maskable-512.png',
 ];
 

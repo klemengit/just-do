@@ -9,6 +9,7 @@ const HELP = [
   ['w', 'Week'],
   ['m', 'Month'],
   ['q', 'Quick add (type "Dentist 14.jan 16:00")'],
+  ['↑ / ↓', 'In quick add: previous / next calendar'],
   ['n', 'New event'],
   ['o', 'Open the day in Outlook (with an Outlook calendar)'],
   ['/', 'Search events, or jump to a date'],

@@ -19,7 +19,7 @@ VIEW_FIELDS = ("hidden", "my_color", "muted")
 EVENT_FIELDS = {
     "calendar_id", "title", "all_day", "start", "end", "tz", "location", "notes", "url", "meeting_url",
     "attendees", "repeat", "repeat_until", "exdates", "deleted", "reminder", "reminder_via",
-    "series_id", "occurrence_start", "scope",
+    "series_id", "occurrence_start", "scope", "move_from",
 }
 # Which occurrences of a repeating series a change is for (Google Calendar's "This event",
 # "This and following events", "All events"). Not stored: it only steers the provider write.
@@ -63,7 +63,7 @@ def _clean_field(name: str, v):
         if not isinstance(v, str):
             raise ValueError
         return v
-    if name in ("calendar_id",):
+    if name in ("calendar_id", "move_from"):
         if not isinstance(v, str) or not v:
             raise ValueError
         return v
@@ -248,6 +248,8 @@ def _kind(conn, cal_id: str) -> str:
 NO_REMOTE_REPEAT = "repeating events can't be made in this calendar here yet"
 NO_REMOTE_MOVE = "events can't be moved between calendars of different accounts"
 NO_OCCURRENCE_MOVE = "a repeating event moves as a whole series: change the calendar of all events"
+NO_GUEST_MOVE = "events with guests can't move to another account"
+NO_SERIES_MOVE = "repeating events can't move to another account"
 
 
 def new_ext_id(kind: str, rid: str) -> str:
@@ -390,6 +392,45 @@ def _remote_series_change(conn, row, ts, clean, scope: str) -> str | None:
     return None
 
 
+def _check_move_from(conn, uid, rid, src_id, clean) -> str | None:
+    """A new event may replace `src_id` (a move to another account): the caller must be able to change the
+    original, which must be a single event without guests, not moving already."""
+    src = conn.execute("SELECT * FROM events WHERE id = ?", (src_id,)).fetchone()
+    if src is None or src["deleted"] or src_id == rid or src["calendar_id"] == clean["calendar_id"]:
+        return "invalid value for move_from"
+    err = _writable_member(conn, src["calendar_id"], uid)
+    if err:
+        return err
+    if src["attendees"]:
+        return NO_GUEST_MOVE
+    if src["repeat"] or src["series_id"] or clean.get("repeat") or clean.get("exdates"):
+        return NO_SERIES_MOVE
+    if conn.execute("SELECT 1 FROM events WHERE move_from = ? AND id != ? AND deleted = 0", (src_id, rid)).fetchone():
+        return "the event is already being moved"
+    return None
+
+
+def finish_move(conn, new_id: str) -> None:
+    """The copy `new_id` exists where it should (locally, or at its provider): delete the original, once.
+
+    Called by the create and by push._done in the same transaction as the provider reply, so a crash
+    leaves either "not done, push again" (the create is idempotent) or "done". A copy deleted meanwhile
+    cancels the move. A delete queued for the original is pushed like any other (and retried).
+    """
+    new = conn.execute("SELECT move_from, deleted FROM events WHERE id = ?", (new_id,)).fetchone()
+    if new is None or not new["move_from"]:
+        return
+    src = conn.execute("SELECT * FROM events WHERE id = ?", (new["move_from"],)).fetchone()
+    conn.execute("UPDATE events SET move_from = NULL, rev = ? WHERE id = ?", (db.bump_rev(conn), new_id))
+    if new["deleted"] or src is None or src["deleted"] or src["series_id"] or src["repeat"] or src["attendees"]:
+        return
+    ts = max(db.now_ms(), db.field_ts_of(src).get("deleted", 0) + 1)
+    if _kind(conn, src["calendar_id"]) == "local":
+        todo_sync._lww(conn, "events", src, ts, {"deleted": 1})
+    else:
+        _remote_event_edit(conn, src, ts, {"deleted": 1})
+
+
 def _check_times(all_day: bool, start: str, end: str) -> str | None:
     if all_day != bool(_is_date(start)) or all_day != bool(_is_date(end)):
         return "invalid value for start"
@@ -400,6 +441,7 @@ def _check_times(all_day: bool, start: str, end: str) -> str | None:
 
 def _apply_event(conn, uid, rid, ts, clean) -> str | None:
     scope = clean.pop("scope", None)
+    move_from = clean.pop("move_from", None)  # only a create can carry it; a retry of the create ignores it
     row = conn.execute("SELECT * FROM events WHERE id = ?", (rid,)).fetchone()
     if row is None:
         for need in ("calendar_id", "title", "start", "end", "all_day"):
@@ -410,6 +452,10 @@ def _apply_event(conn, uid, rid, ts, clean) -> str | None:
         err = _writable_member(conn, clean["calendar_id"], uid) or _check_times(
             bool(clean["all_day"]), clean["start"], clean["end"]
         )
+        if not err and move_from and not clean.get("deleted"):
+            err = _check_move_from(conn, uid, rid, move_from, clean)
+        else:
+            move_from = None
         if err:
             return err
         kind = _kind(conn, clean["calendar_id"])
@@ -439,6 +485,10 @@ def _apply_event(conn, uid, rid, ts, clean) -> str | None:
             conn.execute("UPDATE events SET reminder = ? WHERE id = ?", (clean["reminder"], rid))
         if clean.get("reminder_via") is not None:
             conn.execute("UPDATE events SET reminder_via = ? WHERE id = ?", (clean["reminder_via"], rid))
+        if move_from:
+            conn.execute("UPDATE events SET move_from = ? WHERE id = ?", (move_from, rid))
+            if not remote:  # a local copy exists at once: the original can go now
+                finish_move(conn, rid)
         return None
     err = _writable_member(conn, row["calendar_id"], uid)
     if err:

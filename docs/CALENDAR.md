@@ -50,9 +50,11 @@ event:    { id:str, calendar_id:uuid, title:str, all_day:bool,
             attendees:[{email,name,status}]|null,
             repeat:str|null, repeat_until:"YYYY-MM-DD"|null, exdates:["YYYY-MM-DD",...]|null,
             series_id:str|null, occurrence_start:str|null,
-            reminder:int|null,
+            reminder:int|null, move_from:str|null,
             created_by:int|null, deleted:bool, deleted_at:int|null, rev:int }
 ```
+
+`move_from`: id of the event this one replaces in a move to another account (see "Moving to another account"); `null` once the copy exists at its provider.
 
 `reminder`: `null` = use the user's default, `-1` = none, `N >= 0` = minutes before (max 10080).
 
@@ -134,7 +136,7 @@ Outlook and the feed updates. No Outlook login or API is used.
 - The calendar JSON has `create_in` for the source's owner only; other members get `null`.
   `writable` stays false and the server still rejects writes to the calendar.
 - Repeat, reminder and "send by" are hidden for such a calendar. The calendar is never the default
-  unless it was the last one picked. Existing events cannot be moved into it.
+  unless it was the last one picked. An existing event can be sent there too: the editor offers the calendar, "Open in Outlook" opens the prefilled page, and then asks "Did you save it in Outlook?". Only "Yes, delete it here" deletes the original; "Keep it here" (the default, also Esc) keeps it. The app cannot see Outlook, so it never deletes by itself.
 - Event details of a feed event show a link "Open Outlook" to the day of the event (`https://outlook.office.com/calendar/view/day/2026/12/21`); key `o`. Without an open event, `o` opens the shown day. The event itself cannot be linked: Outlook needs its own item id, which the feed does not have.
 
 ## Writing to Google and CalDAV
@@ -184,12 +186,28 @@ in the app. Outlook and ICS stay read-only.
   push error; a new change retries. A repeating event moves as a whole series: the
   change needs `scope: "all"` and is rejected for "one" or "following". CalDAV events
   do not move.
+- **Moving to another account.** Every move that is not native (local to local, Google to Google of one
+  account, above) is a copy plus a delete: the client sends one create in the target calendar with
+  `move_from: <old id>` (a plain `calendar_id` change is still rejected). The server checks that the caller may
+  change the original, that it is one event (no repeat, no series occurrence), has no guests and is not
+  moving already. A local target exists at once, so the original is deleted in the same sync. For a Google or
+  CalDAV target the original is deleted only when the push has created the copy there: `push._done` clears
+  `move_from` and queues the delete of the original (or soft-deletes it, if local) in the same transaction
+  as the provider reply. The create is idempotent (409 / If-None-Match), so a crash between the reply and
+  `_done` only repeats the create; offline, the create and the move travel in one outbox change. If the
+  create fails for good the original stays and the copy shows "Move not finished, the original is kept"
+  (`sync_error`); the client shows the original again, and a new change to the copy or reconnecting retries
+  the move. Deleting the copy first cancels the move. While a move waits, the client hides the original.
+  Deletes sent to Google use `sendUpdates=none`, so guests are never mailed. There is no Undo for such a move.
+  Copied: title, times, `tz`, location, notes, `reminder` and `reminder_via`. Google and CalDAV do not store
+  `url` and `meeting_url`, so the client appends them to the notes there; a local copy keeps them.
 - **Limits (v1).** Rejected in sync with a reason the client shows: new events in
   a remote calendar cannot repeat; one occurrence of a remote repeating series
-  cannot be edited or dragged, only "delete all" (deletes the series); events
-  cannot move between a remote calendar and any other calendar, except that a
-  Google event can move to another writable Google calendar of the same account
-  (see "Moving a Google event" below). Attendees
+  cannot be edited or dragged, only "delete all" (deletes the series); a repeating event
+  (local, or of a remote series) and an event with guests cannot move to another
+  account ("Repeating events can't move to another account", "Events with guests can't move to another
+  account"; their calendar pills show only the native moves); an event of a read-only calendar cannot be
+  moved at all (see "Copy to calendar" below). Attendees
   and meeting links are left as they are on the provider. `reminder` is only
   stored here (see below) and may be set on any event the caller can see.
 
@@ -237,7 +255,8 @@ Request `{ since, pull, changes:[{entity:"calendar"|"event"|"cal_view", id, ts, 
 - `cal_view`: the caller's own `hidden`, `my_color`, `muted` for calendar `id`.
 - `event`: create needs `calendar_id`, `title`, `start`, `end`, `all_day`. The caller
   must be a member of a writable calendar. Moving to another calendar (`calendar_id`)
-  needs membership of both, both writable.
+  needs membership of both, both writable. `move_from` (create only) replaces another event, see
+  "Moving to another account".
 
 Response `{ cursor, rejected, calendars:[...], events:[...], calendar_ids:[...],
 users:[user,...] }`. `calendar_ids` lists every calendar the caller is a member of;
@@ -272,6 +291,17 @@ Sharing (REST, like lists): `POST /api/cal/calendars/{id}/members` `{user_id}`,
   start/end, calendar picker (writable only), repeat (todo repeat chips + until),
   location, notes. Delete a repeating event: "This event" (adds an exdate) or
   "All events". Saving a repeating event asks for the scope: this event, following, or all.
+- **Quick add** (key `q`, the + button): type "Dentist monday 5pm". Under the preview the calendar pills
+  are the same as in the editor (not shown when there is only one calendar; on a phone they scroll
+  sideways). **Up / Down** in the text field pick the previous / next calendar without typing (shown next
+  to the pills on a laptop; like Up / Down in the todo app's suggestions). **Tab** goes on to the pills,
+  where Left / Right or `h` / `l` move and Enter picks; a mouse click on a pill returns the focus to the
+  text field on a laptop. Enter adds. The preview, the button ("Add" or "Open in Outlook") and "More" follow the pick.
+- **Move or copy to another calendar.** The editor lists every calendar the event may go to (see "Moving to
+  another account"). An event of a read-only calendar (ICS, Outlook) cannot move, since we cannot delete it
+  there; its details have "Copy to calendar…", which opens the new-event form filled in (title, times,
+  location, notes with the meeting link), with the usual default calendar but never the source. For a
+  feed with "New events: Outlook" the original is deleted by the user in Outlook ("Open Outlook").
 - **Drag in the time grid** (day, 3-day, week; timed events of writable calendars
   only). Drag on empty space to make a new event: a ghost block snaps to 15 minutes
   and the edit sheet opens with start and end filled in. Drag an event to move it
@@ -289,7 +319,7 @@ Sharing (REST, like lists): `POST /api/cal/calendars/{id}/members` `{user_id}`,
 - **Times** are shown in 24-hour form (`07:00`, `13:30`) in all views and sheets.
   The time fields of the edit sheet follow the browser setting.
 - **Keys (laptop):** `←`/`→` or `h`/`l` previous/next, `t` today, `a` `d` `3` `w` `m`
-  views, `n` new event, `Esc` closes, `?` help.
+  views, `n` new event, `q` quick add, `Up` / `Down` in quick add pick the calendar, `Esc` closes, `?` help.
 - **Settings:** sources (connect Google/Outlook, add ICS/CalDAV, pick calendars,
   refresh, remove, status), first day of week, default view, show week numbers.
   One-hand options, per device, phones only: "Controls at the bottom" (bar and
