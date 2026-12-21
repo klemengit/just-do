@@ -3,6 +3,7 @@
 import { tx, req, clearAllApps, kvSet, kvGet } from './db.js';
 import { syncNow, AuthError, apiUrl } from './sync.js';
 import { parseQuickAdd, matchStore, extractTags, normalizeTags, splitStores, joinStores, splitLinks } from './parse.js';
+import { suggest, wordAtCaret } from './suggest.js';
 import { parseDate } from './dates.js';
 import { nextOccurrence, firstOccurrence, findRepeat, parseRule, formatRule, describe as describeRepeat, WEEKDAYS } from './repeat.js';
 import { initKeys } from './keys.js';
@@ -25,12 +26,16 @@ const NCOLORS = 8;
 const DEFAULT_STORES = [];
 
 window.__authToken = () => S.token; // read by errlog.js
+/** Values picked in the add box that have no text field: dates, places, a state, a list or a project. */
+function newPend() {
+  return { due: null, remind: null, repeat: null, context: null, area: null, state: null, listId: null, projectId: null };
+}
 const S = {
   token: null, user: null,
   lists: new Map(), items: new Map(),
   pending: new Set(), pendingCount: 0,
   inboxId: null, tasksId: null, listsWizardAt: null, areas: null, serverStores: [], storeSet: DEFAULT_STORES, colors: {}, current: null,
-  chip: null, pend: { due: null, remind: null, repeat: null }, auto: null, dropped: new Set(), match: null, remindOpen: false, sheetNew: false, doneOpen: false, shareText: null,
+  chip: null, pend: newPend(), auto: null, dropped: new Set(), match: null, remindOpen: false, sheetNew: false, doneOpen: false, shareText: null,
   fresh: new Set(), storeCache: null, focus: new Set(), focusLimit: 5, focusOn: false, todayOn: false, style: 'gtd', laterOpen: false,
   sync: { running: false, last: 0, error: '' },
 };
@@ -511,12 +516,146 @@ const dayYmd = (n) => { const d = new Date(); d.setDate(d.getDate() + n); return
 
 /** Forget the pending due/remind and any date phrase state (after submit, list switch). */
 function resetPend() {
-  S.pend = { due: null, remind: null, repeat: null };
+  S.pend = newPend();
   S.auto = null;
   S.dropped.clear();
   S.match = null;
   S.rmatch = null;
   paintHighlight();
+}
+
+/** The values picked in the add box that still exist: { context, area, state, project (an item), list }. */
+function pendNow() {
+  const p = S.pend;
+  const project = p.projectId ? S.items.get(p.projectId) : null;
+  const list = p.listId ? S.lists.get(p.listId) : null;
+  return {
+    context: !simple() && contextList().some((c) => c.key === p.context) ? p.context : null,
+    area: !simple() && areaList().some((a) => a.key === p.area) ? p.area : null,
+    state: !simple() ? p.state : null,
+    project: project && !project.done && proj.isProject(project) ? project : null,
+    list: list && !list.deleted ? list : null,
+  };
+}
+
+/** Where the add box puts the new item: a picked project (a step) or list, else the open project, the open list or the Inbox. */
+function pendTarget() {
+  const pn = pendNow();
+  if (pn.project) return { project: pn.project, list: S.lists.get(pn.project.list_id) };
+  if (pn.list) return { project: null, list: pn.list };
+  const cp = currentList()?.project;  // on a project's screen the add box adds a step
+  return cp ? { project: cp, list: S.lists.get(cp.list_id) } : { project: null, list: targetList() };
+}
+
+const STATE_CANDS = [{ kind: 'state', name: 'Waiting', value: 'waiting' }, { kind: 'state', name: 'Someday', value: 'later', also: ['Later'] }];
+/** Known store names: the user's set first, then the stores in use. */
+function storeNames() {
+  const have = new Set(S.storeSet.map((k) => k.toLowerCase()));
+  return [...S.storeSet, ...storeInfo().known.filter((k) => !have.has(k.toLowerCase()))];
+}
+
+/**
+ * Suggestions for the word being typed in a text field: a row of buttons under it. `opts.cands()` is what may be offered,
+ * `opts.take(c, word)` sets the value and takes the word out, `opts.blocked()` lists date phrases (their words are left alone),
+ * `opts.cls` styles the buttons. While the row shows: Tab takes the highlighted one, Up and Down move the highlight, Esc hides
+ * the row for this word. Call `update()` after the text or the caret changed and `key(e)` from the field's keydown.
+ */
+function makeSuggest(field, row, { cands, take, blocked = () => [], cls }) {
+  let items = [], hi = 0, off = null, cur = null, sig = '', painted = '';
+  const word = () => {
+    if (document.activeElement !== field) return null;
+    const w = wordAtCaret(field.value, field.selectionStart, field.selectionEnd);
+    return w && !blocked().some((m) => m && m.start < w.end && m.end > w.start) ? w : null;
+  };
+  function paint() {
+    const key = `${sig}#${hi}`;
+    if (key === painted) return;
+    painted = key;
+    row.hidden = !items.length;
+    fill(row, items.map((c, k) => h('button', { type: 'button', class: `${cls} sug-b`, 'data-sug': c.name, 'data-kind': c.kind, 'data-hi': k === hi ? '1' : null,
+      onclick: () => takeAt(k) },
+    h('span', { class: 'sug-n', text: c.name }), h('span', { class: 'sug-k', text: c.kind }), k === hi && h('kbd', { class: 'sug-tab', 'aria-hidden': 'true', text: 'Tab' }))));
+    const b = row.children[hi];
+    if (b && row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, b.offsetLeft - 16);
+  }
+  function update() {
+    const w = word();
+    if (!w || off?.start !== w.start) off = null;
+    cur = w;
+    items = w && !off ? suggest(w.word, cands()) : [];
+    const next = `${w?.start}:${items.map((c) => `${c.kind}:${c.name}`).join('|')}`;
+    if (next !== sig) { sig = next; hi = 0; }
+    paint();
+  }
+  function takeAt(k) {
+    const c = items[k], w = cur;
+    if (!c || !w) return;
+    items = []; sig = '';
+    take(c, w);
+    field.focus({ preventScroll: true });
+    update();
+  }
+  function key(e) {
+    if (!items.length || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return false;
+    if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); takeAt(hi); return true; }
+    if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.shiftKey) {
+      e.preventDefault();
+      hi = (hi + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+      paint();
+      return true;
+    }
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); off = cur; items = []; paint(); return true; }
+    return false;
+  }
+  field.addEventListener('blur', () => setTimeout(() => { if (document.activeElement !== field) { items = []; sig = ''; paint(); } }, 200));
+  row.addEventListener('mousedown', (e) => e.preventDefault());  // a tap must not take the focus from the field
+  return { update, key, items: () => items };
+}
+
+/** `v` without the word `w`, spaces tidied, plus `add` where the word was: { text, caret }. */
+function swapWord(v, w, add = '') {
+  const left = v.slice(0, w.start).trimEnd(), right = v.slice(w.end).trimStart();
+  const head = left && add ? `${left} ${add}` : left + add;
+  return { text: head && right ? `${head} ${right}` : head + right, caret: head.length };
+}
+
+/** What the add box may offer for the word being typed. */
+function addCands() {
+  const t = pendTarget();
+  const l = t.list;
+  if (!l) return [];
+  const have = extractTags(input.value).tags;
+  const tags = knownTags().filter((x) => !have.includes(x)).map((name) => ({ kind: 'tag', name }));
+  if (l.kind === 'shopping') {
+    const on = splitStores(S.chip || autoStore()).map((k) => k.toLowerCase());
+    return [...storeNames().filter((k) => !on.includes(k.toLowerCase())).map((name) => ({ kind: 'store', name })), ...tags];
+  }
+  const out = [];
+  if (!simple()) {
+    out.push(...contextList().filter((c) => c.key !== S.pend.context).map((c) => ({ kind: 'context', name: c.name, key: c.key })));
+    if (!t.project) out.push(...areaList().filter((a) => a.key !== S.pend.area).map((a) => ({ kind: 'area', name: a.name, key: a.key })));
+    if (showProjects()) out.push(...proj.projects().filter((p) => p.id !== t.project?.id).map((p) => ({ kind: 'project', name: proj.name(p), id: p.id })));
+  }
+  out.push(...tags);
+  out.push(...targetLists().filter((x) => x.kind === 'tasks' && x.id !== S.pend.listId && (t.project || x.id !== l.id)).map((x) => ({ kind: 'list', name: listLabel(x), id: x.id })));
+  if (!simple()) out.push(...STATE_CANDS.filter((c) => c.value !== S.pend.state));
+  return out;
+}
+
+/** Take a suggestion in the add box: the word leaves the text and the value is set as its chip would. */
+function takeAdd(c, w) {
+  const r = swapWord(input.value, w, c.kind === 'tag' ? `#${c.name}` : '');
+  input.value = r.text;
+  input.setSelectionRange(r.caret, r.caret);
+  if (c.kind === 'context') S.pend.context = c.key;
+  else if (c.kind === 'area') S.pend.area = c.key;
+  else if (c.kind === 'state') S.pend.state = c.value;
+  else if (c.kind === 'list') { S.pend.listId = c.id; S.pend.projectId = null; }
+  else if (c.kind === 'project') { S.pend.projectId = c.id; S.pend.listId = null; }
+  else if (c.kind === 'store') S.chip = joinStores([...splitStores(S.chip || autoStore()), c.name]);
+  input.dispatchEvent(new Event('input'));
+  renderChips(currentList());
+  updateHint();
 }
 
 /** `text` without the date and repeat phrases (each may be null); spaces collapsed. */
@@ -644,6 +783,8 @@ function tagChips() {
     `#${t}`, h('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' })));
 }
 
+let addSug = null;  // the suggestions of the add box (set where the add box events are)
+
 function renderChips(l) {
   const box = $('#chips');
   if (!l) { box.hidden = true; return; }
@@ -653,8 +794,16 @@ function renderChips(l) {
     if (S.remindOpen) { fill(box, ...remindPickChips()); return; }
     const chip = (key, label, on) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), 'data-task': key },
       on && icon('check'), label, on && key !== 'remind' && S.auto?.due != null && S.pend.due === S.auto.due && h('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }));
+    const pn = pendNow();
+    const pendChip = (key, label) => h('button', { type: 'button', class: 'chip', 'aria-pressed': 'true', 'data-pend': key },
+      icon('check'), label, h('span', { class: 'chip-x', 'aria-hidden': 'true', text: '×' }));
     fill(box,
       ...tagChips(),
+      pn.context && pendChip('context', contextName(pn.context)),
+      pn.area && pendChip('area', areaName(pn.area)),
+      pn.state && pendChip('state', pn.state === 'waiting' ? 'Waiting' : 'Someday'),
+      pn.project && pendChip('project', clip(proj.name(pn.project), 24)),
+      pn.list && pendChip('list', clip(listLabel(pn.list), 24)),
       chip('today', 'Today', S.pend.due === dayYmd(0)),
       chip('tomorrow', 'Tomorrow', S.pend.due === dayYmd(1)),
       S.pend.due && S.pend.due !== dayYmd(0) && S.pend.due !== dayYmd(1) && chip('due', dueInfo(S.pend.due)[0], true),
@@ -689,6 +838,9 @@ function renderChips(l) {
   const chosen = splitStores(S.chip || auto);
   if (part == null) for (const c of chosen) if (!known.some((k) => k.toLowerCase() === c.toLowerCase())) known.splice(fixed.length, 0, c);
   const chosenKeys = new Set(chosen.map((c) => c.toLowerCase()));
+  const inRow = new Set(addSug?.items().filter((c) => c.kind === 'store').map((c) => c.name.toLowerCase()));  // the suggestion row shows these
+  S.sugShown = [...inRow].join('|');
+  known = known.filter((k) => !inRow.has(k.toLowerCase()));
   fill(box, ...tagChips(), ...known.map((name) => {
     const on = chosenKeys.has(name.toLowerCase());
     return h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), 'data-store': name },
@@ -1217,8 +1369,8 @@ async function addFromInput() {
   const input = $('#add-input');
   const raw = input.value;
   const inToday = currentList()?.id === TODAY_ID;
-  const project = currentList()?.project;  // on a project's screen the add box adds a step
-  const l = project ? S.lists.get(project.list_id) : targetList();
+  const pn = pendNow();
+  const { project, list: l } = pendTarget();  // a picked project or list, else the open project (a step) or list
   if (!l || !raw.trim()) return;
   let text = raw.trim(), store = null, tags = [];
   if (l.kind === 'shopping') {
@@ -1235,11 +1387,15 @@ async function addFromInput() {
   const repeat = l.kind === 'tasks' ? S.pend.repeat : null;
   const due = l.kind === 'tasks' ? (S.pend.due || (inToday ? dayYmd(0) : null)) : null;
   const remind = l.kind === 'tasks' ? S.pend.remind : null;
+  const context = l.kind === 'tasks' ? pn.context : null;
+  const state = l.kind === 'tasks' ? pn.state : null;
+  const picked = !!(pn.project || pn.list);
   input.value = '';
   S.noAuto = null;
   openAdd();
   resetPend();
   S.remindOpen = false;
+  addSug.update();  // the field is empty now: hide the row (the arrow button sends no key)
   renderChips(l);
   updateDock();
   if (S.shareText) S.shareText = null;
@@ -1251,16 +1407,20 @@ async function addFromInput() {
   if (remind) fields.remind_at = remind;
   if (repeat) fields.repeat = repeat;
   if (project) fields.parent_id = project.id;
-  const area = project ? null : newArea(l);  // with an area picked, a new task joins it (else it would vanish from view)
+  const area = project ? null : (l.kind === 'tasks' && pn.area) || newArea(l);  // with an area in view, a new task joins it (else it would vanish from view)
   if (area) fields.area = area;
+  if (context) fields.context = context;
+  if (state) Object.assign(fields, { state, waiting_for: null, state_date: null });
+  if (pn.project) { EXPANDED.add(project.id); saveExpanded(); }
   const ts = nextTs(); // the server uses the change ts as position and created_at
   const base = { id, list_id: l.id, text, store, tags: tags.length ? tags : null, notes: '', done: false, done_at: null, due, remind_at: remind, repeat,
-    parent_id: project?.id ?? null, area, position: ts, deleted: false, created_by: S.user?.id ?? null, created_at: ts };
+    parent_id: project?.id ?? null, area, context, ...(state ? { state, waiting_for: null, state_date: null } : {}), position: ts, deleted: false, created_by: S.user?.id ?? null, created_at: ts };
   S.fresh.add(id);
   const saved = commit([{ entity: 'item', id, fields, base }], { ts });  // shown at once, written in the background
   const row = document.querySelector(`.row[data-id="${id}"]`);
   row?.scrollIntoView({ block: 'nearest', behavior: REDUCED ? 'auto' : 'smooth' });
   saved.then(() => { if (remind) ensureReminderPush(); }, () => { if (!input.value) input.value = raw; });  // commit toasts "Not saved"
+  if (picked) toast(`Added to ${clip(pn.project ? proj.name(pn.project) : l.name)}`);
 }
 
 /** Fields that move a repeating item to its next occurrence (due, and remind_at when set), else null. */
@@ -2061,7 +2221,8 @@ function openEdit(id, opts = {}) {
 
 /** "New item" mode of the edit sheet: prefilled from the add box, saved with Add. */
 function openNewItem() {
-  const l = targetList();
+  const { project, list: l } = pendTarget();
+  const pn = pendNow();
   const raw = $('#add-input').value;
   if (!l) return;
   let text = raw.trim(), store = null, tags = [];
@@ -2073,7 +2234,8 @@ function openNewItem() {
   const draft = { id: uuid(), list_id: l.id, text, store, tags: tags.length ? tags : null, notes: '', done: false, done_at: null,
     due: l.kind === 'tasks' ? (S.pend.due || (currentList()?.id === TODAY_ID ? dayYmd(0) : null)) : null, remind_at: l.kind === 'tasks' ? S.pend.remind : null,
     repeat: l.kind === 'tasks' ? S.pend.repeat : null, position: 0, deleted: false, created_by: S.user?.id ?? null, created_at: 0 };
-  openItemSheet(draft, true);
+  if (l.kind === 'tasks') Object.assign(draft, { context: pn.context, area: pn.area, ...(pn.state ? { state: pn.state } : {}) });
+  openItemSheet(draft, true, { projectId: project?.id });
 }
 
 /**
@@ -2084,7 +2246,7 @@ function openNewItem() {
 function openItemSheet(i, isNew, opts = {}) {
   const st = { text: i.text, tags: normalizeTags(i.tags), stores: splitStores(i.store), other: '', due: i.due || '', remind: i.remind_at || null, repeat: i.repeat || null,
     orig: { due: i.due || '', remind: i.remind_at || null, repeat: i.repeat || null }, rmatch: null,
-    state: stateOf(i), wfor: i.waiting_for || null, sdate: i.state_date || null, area: isNew ? newArea(S.lists.get(i.list_id)) : i.area || null, context: i.context || null,
+    state: stateOf(i), wfor: i.waiting_for || null, sdate: i.state_date || null, area: isNew ? i.area || newArea(S.lists.get(i.list_id)) : i.area || null, context: i.context || null, projectId: opts.projectId || null,
     notes: i.notes || '', listId: i.list_id, email: !!i.remind_email, emailHint: false, open: opts.date && S.lists.get(i.list_id)?.kind === 'tasks' ? 'date' : null, auto: null, match: null, dropped: new Set(), datePick: !!opts.pick, remindPick: false };
   const known = storeInfo().known;
   S.sheetNew = isNew;
@@ -2162,8 +2324,46 @@ function openItemSheet(i, isNew, opts = {}) {
       growText();
       if (syncSheetDates()) paintChips();
     });
+    // Suggestions for the word being typed (names of places, projects, lists, stores, tags ...).
+    const sugRow = h('div', { class: 'sug sug-over', hidden: true, role: 'group', 'aria-label': 'Suggestions' });
+    const sheetCands = () => {
+      const have = [...st.tags, ...extractTags(st.text).tags];
+      const tags = knownTags().filter((t) => !have.includes(t)).map((name) => ({ kind: 'tag', name }));
+      if (isShop()) return [...storeNames().filter((k) => !st.stores.some((x) => x.toLowerCase() === k.toLowerCase())).map((name) => ({ kind: 'store', name })), ...tags];
+      const out = [];
+      if (hasContext()) out.push(...contextList().filter((c) => c.key !== st.context).map((c) => ({ kind: 'context', name: c.name, key: c.key })));
+      if (hasArea()) out.push(...areaList().filter((a) => a.key !== st.area).map((a) => ({ kind: 'area', name: a.name, key: a.key })));
+      if (!simple() && showProjects() && (isNew || (!i.done && projectable(S.items.get(i.id))))) {
+        const cur = st.projectId || parentOf(i)?.id;
+        out.push(...proj.projects().filter((p) => p.id !== i.id && p.id !== cur).map((p) => ({ kind: 'project', name: proj.name(p), id: p.id, listId: p.list_id })));
+      }
+      out.push(...tags);
+      out.push(...targetLists().filter((x) => x.id !== st.listId || st.projectId).map((x) => ({ kind: 'list', name: listLabel(x), id: x.id })));
+      if (!simple()) {
+        out.push(...STATE_CANDS.filter((c) => c.value === 'waiting' ? st.state !== 'waiting' : !(st.state === 'later' && !st.sdate)));
+      }
+      return out;
+    };
+    const sug = makeSuggest(textIn, sugRow, { cls: 'sp', cands: sheetCands, blocked: () => [st.match, st.rmatch],
+      take: (c, w) => {
+        const r = swapWord(textIn.value, w, '');
+        textIn.value = r.text;
+        textIn.setSelectionRange(r.caret, r.caret);
+        if (c.kind === 'context') st.context = c.key;
+        else if (c.kind === 'area') st.area = c.key;
+        else if (c.kind === 'state') Object.assign(st, { state: c.value, wfor: null, sdate: null });
+        else if (c.kind === 'project') { st.projectId = c.id; st.listId = c.listId; }
+        else if (c.kind === 'list') setList(c.id);
+        else if (c.kind === 'tag') st.tags = normalizeTags([...st.tags, c.name]);
+        else if (c.kind === 'store') st.stores = [...st.stores, c.name];
+        textIn.dispatchEvent(new Event('input'));
+        paintChips();
+        paintTags();
+      } });
+    for (const ev of ['input', 'keyup', 'click', 'focus']) textIn.addEventListener(ev, sug.update);
     // Enter saves (a one-line field that wraps); soft keyboards must not add a line break either.
     textIn.addEventListener('keydown', (e) => {
+      if (sug.key(e)) return;
       if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); form.requestSubmit(); }
     });
     textIn.addEventListener('beforeinput', (e) => { if (e.inputType === 'insertLineBreak') { e.preventDefault(); form.requestSubmit(); } });
@@ -2227,6 +2427,13 @@ function openItemSheet(i, isNew, opts = {}) {
       paintChips();
     };
 
+    /** Move the item to another list (a picked project is dropped). */
+    const setList = (id) => {
+      st.listId = id; st.projectId = null;
+      if (isShop() && (st.match || st.rmatch)) { st.match = null; st.rmatch = null; st.auto = null; }
+      syncSheetDates();
+    };
+
     /** Area: tasks and projects of task lists; a project step follows its project. */
     const hasContext = () => !simple() && !isShop();
     /** Take over a place typed in the Context picks (Enter, Add, or Save with the text still in the field). */
@@ -2234,7 +2441,7 @@ function openItemSheet(i, isNew, opts = {}) {
       const name = picksBox.querySelector('input[name=context-new]')?.value || '';
       if (name.trim() && hasContext()) st.context = addContext(name);
     };
-    const hasArea = () => !simple() && !isShop() && !(i.parent_id && parentOf(i)) && (areaList().length > 0 || !!st.area);
+    const hasArea = () => !simple() && !isShop() && !st.projectId && !(i.parent_id && parentOf(i)) && (areaList().length > 0 || !!st.area);
     const stateLabel = () => st.state === 'waiting' ? `Waiting${st.wfor ? `: ${st.wfor}` : ''}${st.sdate ? ` · ${dueInfo(st.sdate)[0]}` : ''}`
       : st.state === 'later' ? (st.sdate ? `Later: ${dueInfo(st.sdate)[0]}` : 'Someday') : 'State';
     function paintChips() {
@@ -2264,9 +2471,11 @@ function openItemSheet(i, isNew, opts = {}) {
           h('button', { type: 'button', class: 'sc-main', 'data-chip': 'focus', 'aria-pressed': String(S.focus.has(i.id)), onclick: () => toggleFocus(i.id) },
             '★', h('span', { class: 'sc-label', text: 'Focus' }))),
         shop && chip('store', '🏪', storeLabel() || 'Store', !!storeLabel(), () => { st.stores = []; st.other = ''; paintChips(); }),
-        !shop && !isNew && !i.done && projectable(S.items.get(i.id)) && h('span', { class: 'sc', 'data-set': String(parentOf(i)?.kind === 'project'), 'data-key': SHEET_KEYS.project },
-          h('button', { type: 'button', class: 'sc-main', 'data-chip': 'project', onclick: () => projectSheet([i], () => { submitEdit(); $('#dlg-edit').close(); }) },
-            icon('proj'), h('span', { class: 'sc-label', text: parentOf(i)?.kind === 'project' ? proj.name(parentOf(i)) : 'Project' }))),
+        !shop && (st.projectId || (!isNew && !i.done && projectable(S.items.get(i.id)))) && h('span', { class: 'sc', 'data-set': String(!!st.projectId || parentOf(i)?.kind === 'project'), 'data-key': SHEET_KEYS.project },
+          h('button', { type: 'button', class: 'sc-main', 'data-chip': 'project', onclick: () => { if (!isNew) projectSheet([i], () => { submitEdit(); $('#dlg-edit').close(); }); } },
+            icon('proj'), h('span', { class: 'sc-label', text: st.projectId ? proj.name(S.items.get(st.projectId)) : parentOf(i)?.kind === 'project' ? proj.name(parentOf(i)) : 'Project' })),
+          st.projectId && h('button', { type: 'button', class: 'sc-x', 'data-clear': 'project', 'aria-label': 'Clear project', text: '×',
+            onclick: () => { st.projectId = null; st.listId = i.list_id; paintChips(); } })),
         h('span', { class: 'sc', 'data-set': 'true', 'data-key': SHEET_KEYS.list },
           h('button', { type: 'button', class: 'sc-main', 'data-chip': 'list', 'aria-expanded': String(st.open === 'list'), onclick: () => toggle('list') },
             h('span', { class: 'ldot' }), h('span', { class: 'sc-label', text: listLabel(l) }))));
@@ -2373,11 +2582,7 @@ function openItemSheet(i, isNew, opts = {}) {
       } else if (st.open === 'list') {
         picks = targetLists().map((x) => h('button', { type: 'button', class: 'sp sp-list', 'data-c': colorOf(x), 'data-list': x.id,
           'aria-pressed': String(x.id === st.listId),
-          onclick: () => {
-            st.listId = x.id; st.open = null;
-            if (isShop() && (st.match || st.rmatch)) { st.match = null; st.rmatch = null; st.auto = null; }
-            syncSheetDates(); paintChips();
-          } }, h('span', { class: 'ldot' }), x.name, isShared(x) && icon('users')));
+          onclick: () => { setList(x.id); st.open = null; paintChips(); } }, h('span', { class: 'ldot' }), x.name, isShared(x) && icon('users')));
       } else if (st.open === 'tag') {
         const addTag = (raw) => { st.tags = normalizeTags([...st.tags, ...raw.split(/[\s,]+/)]); };
         const tagIn = h('input', { name: 'tag', class: 'sp-in', autocomplete: 'off', placeholder: 'New tag', 'aria-label': 'New tag',
@@ -2438,7 +2643,7 @@ function openItemSheet(i, isNew, opts = {}) {
     const storeSetNames = () => S.storeSet;
     const storeLabel = () => storeValue() || '';
 
-    const titleBox = h('div', { class: 'sh-title', 'data-key': 'e' }, h('div', { class: 'sh-hl', 'aria-hidden': 'true' }, hlIn), textIn);
+    const titleBox = h('div', { class: 'sh-title', 'data-key': 'e' }, h('div', { class: 'sh-hl', 'aria-hidden': 'true' }, hlIn), textIn, sugRow);
     const notesBox = h('div', { class: 'sh-notes-wrap', 'data-key': 'n' }, notesIn);
     if (!isNew && st.text) titleBox.append(viewOf('sh-vt', textIn, titleBox, st.text, ''));
     notesBox.append(viewOf('sh-vn', notesIn, notesBox, st.notes, 'Notes'));
@@ -2492,6 +2697,8 @@ function openItemSheet(i, isNew, opts = {}) {
     paintHl();
     S.onFocus = paintChips;  // the Focus chip follows changes made through the "Focus is full" prompt
     $('#dlg-edit').addEventListener('close', () => { S.onFocus = null; }, { once: true });
+    // Laptop: openSheet has given the focus to the sheet by then, so e and n work before the first frame.
+    if (LAPTOP.matches) queueMicrotask(() => { armed = true; });
     requestAnimationFrame(() => {
       grow();
       growText();
@@ -2506,7 +2713,7 @@ function openItemSheet(i, isNew, opts = {}) {
       // Only if focus was not already moved to another field of the sheet (tap on notes within the first frame).
       const a = document.activeElement;
       if (a !== textIn && a !== document.body && b.contains(a) && a.matches('input, textarea, select, [contenteditable]')) return;
-      if (picksBox.contains(a)) return; // a key already opened a row of choices
+      if (LAPTOP.matches && a !== document.body && b.contains(a)) return; // a key already moved on (e, or a row of choices)
       // Laptop: start in shortcut mode (focus on the sheet itself); `e` goes to the text.
       if (LAPTOP.matches) { $('#dlg-edit').focus({ preventScroll: true }); return; }
       if (titleBox.classList.contains('viewing')) return; // existing item: links stay clickable until a tap or `e`
@@ -2552,6 +2759,12 @@ function openItemSheet(i, isNew, opts = {}) {
       const wasSub = !!parentOf(i);
       if (moved) f.list_id = st.listId;
       if (moved && wasSub) f.parent_id = null;  // a subtask moved on its own becomes a task of the new list
+      const toProj = st.projectId && !shop && proj.isProject(S.items.get(st.projectId)) && projectable(S.items.get(i.id)) && parentOf(i)?.id !== st.projectId ? S.items.get(st.projectId) : null;
+      if (toProj) {  // picked as a project: the task becomes its last step
+        Object.assign(f, { parent_id: toProj.id, list_id: toProj.list_id, position: Math.max(nextTs(), ...proj.steps(toProj).map((k) => k.position)) + 1000 });
+        EXPANDED.add(toProj.id);
+        saveExpanded();
+      }
       const kidsMoved = moved ? subtasksOf(i.id) : [];
       let askKids = false;
       let ts, adv = null;
@@ -2559,15 +2772,15 @@ function openItemSheet(i, isNew, opts = {}) {
       if (adv) Object.assign(f, adv);
       else if (toggle && !i.done && openKids(i.id).length) askKids = true;  // toggleDone asks about the subtasks after saving
       else if (toggle) { ts = nextTs(); f.done = !i.done; f.done_at = f.done ? ts : null; }
-      const name = list().name;
+      const name = toProj ? `"${clip(proj.name(toProj), 30)}"` : list().name;
       $('#dlg-edit').close();
       if (Object.keys(f).length) {
         commit([{ entity: 'item', id: i.id, fields: f }, ...kidsMoved.map((k) => ({ entity: 'item', id: k.id, fields: { list_id: st.listId } }))], ts ? { ts } : undefined);
       }
       if (askKids) toggleDone(i.id);
-      if (moved) {
+      if (moved || toProj) {
         toast(`Moved to ${clip(name)}`, { label: 'Undo', run: () => commit([
-          { entity: 'item', id: i.id, fields: { list_id: i.list_id, ...(wasSub ? { parent_id: i.parent_id } : {}) } },
+          { entity: 'item', id: i.id, fields: { list_id: i.list_id, ...(wasSub || toProj ? { parent_id: i.parent_id || null } : {}), ...(toProj ? { position: i.position } : {}) } },
           ...kidsMoved.map((k) => ({ entity: 'item', id: k.id, fields: { list_id: i.list_id } }))]) });
       }
       if (adv) toastAdvanced(i, adv, { due: i.due || null, ...('remind_at' in adv ? { remind_at: i.remind_at || null } : {}) });
@@ -2605,9 +2818,11 @@ function openItemSheet(i, isNew, opts = {}) {
       if (area) fields.area = area;
       const context = hasContext() ? st.context || null : null;
       if (context) fields.context = context;
+      const step = !shop && st.projectId && proj.isProject(S.items.get(st.projectId)) ? S.items.get(st.projectId) : null;
+      if (step) { fields.list_id = step.list_id; fields.parent_id = step.id; EXPANDED.add(step.id); saveExpanded(); }
       const ts = nextTs();
-      const base = { id: i.id, list_id: l.id, text, store, tags: tags.length ? tags : null, notes: st.notes, done: false, done_at: null, due, remind_at: remind, remind_email: mail, repeat, area, context,
-        position: ts, deleted: false, created_by: S.user?.id ?? null, created_at: ts };
+      const base = { id: i.id, list_id: fields.list_id, text, store, tags: tags.length ? tags : null, notes: st.notes, done: false, done_at: null, due, remind_at: remind, remind_email: mail, repeat, area, context,
+        parent_id: step?.id ?? null, ...(fields.state ? { state: fields.state, waiting_for: fields.waiting_for, state_date: fields.state_date } : {}), position: ts, deleted: false, created_by: S.user?.id ?? null, created_at: ts };
       $('#dlg-edit').close();
       const input = $('#add-input');
       input.value = '';
@@ -2616,7 +2831,8 @@ function openItemSheet(i, isNew, opts = {}) {
       updateDock();
       S.fresh.add(i.id);
       commit([{ entity: 'item', id: i.id, fields, base }], { ts }).then(() => { if (remind) ensureReminderPush(); }, () => {});  // shown at once; commit toasts "Not saved"
-      if (l.id !== currentList()?.id) toast(`Added to ${clip(l.name)}`);
+      if (step) toast(`Added to "${clip(proj.name(step), 30)}"`);
+      else if (l.id !== currentList()?.id) toast(`Added to ${clip(l.name)}`);
     }
   });
 }
@@ -3672,9 +3888,12 @@ quickDlg.addEventListener('close', () => {
 });
 quickDlg.addEventListener('click', (e) => { if (e.target === quickDlg) quickDlg.close(); });
 $('#add-open').addEventListener('click', () => openAdd());
+addSug = makeSuggest(input, $('#sug'), { cls: 'chip', cands: addCands, take: takeAdd, blocked: () => [S.match, S.rmatch] });
 input.addEventListener('keydown', (e) => {
+  if (addSug.key(e)) return;
   if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addFromInput(); }
 });
+for (const ev of ['keyup', 'click', 'focus']) input.addEventListener(ev, addSug.update);
 input.addEventListener('beforeinput', (e) => { if (e.inputType === 'insertLineBreak') { e.preventDefault(); addFromInput(); } });
 addEventListener('resize', paintHighlight);
 input.addEventListener('scroll', paintHighlight);
@@ -3686,6 +3905,8 @@ input.addEventListener('input', () => {
     input.setSelectionRange(pos, pos);
   }
   let redraw = syncDates();
+  addSug.update();
+  if (pendTarget().list?.kind === 'shopping' && addSug.items().filter((c) => c.kind === 'store').map((c) => c.name.toLowerCase()).join('|') !== (S.sugShown ?? '')) redraw = true;
   if (S.noAuto) {
     const p = parseQuickAdd(input.value, storeInfo().known);
     if (!p || p.text.toLowerCase() !== S.noAuto) S.noAuto = null;
@@ -3717,6 +3938,14 @@ $('#chips').addEventListener('click', (e) => {
     return;
   }
   if (c.dataset.more) { openNewItem(); return; }
+  if (c.dataset.pend) {  // a place, state, list or project picked from the suggestions: the chip's x takes it back
+    const k = c.dataset.pend;
+    S.pend[k === 'list' ? 'listId' : k === 'project' ? 'projectId' : k] = null;
+    renderChips(currentList());
+    addSug.update();
+    openAdd({ preventScroll: true });
+    return;
+  }
   if (c.dataset.task) {
     const k = c.dataset.task;
     if (k === 'repeat') {

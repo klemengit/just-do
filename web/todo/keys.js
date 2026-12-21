@@ -23,6 +23,7 @@ const HELP = [
   ['o, Right / Left', 'Open or close the subtasks of a project (o adds an item on a task without subtasks)'],
   ['Shift+A', 'Add a subtask to the task (a step in a project; on a plain task of the Inbox or Tasks: make it a project)'],
   ['q, o, i or a', 'Add an item (Esc closes it)'],
+  ['Tab', 'While typing an item, suggestions for the last word show: Tab takes the highlighted one (Up / Down choose, Esc hides)'],
   ['h / l', 'Previous / next screen or list (wraps; also K / J)'],
   ['1 to 9', 'Jump to the Nth screen or list (the sidebar order)'],
   ['/', 'Search all lists'],
@@ -33,6 +34,7 @@ const HELP = [
 
 const HELP_ITEM = [
   ['e', 'Edit the text (Esc leaves the field)'],
+  ['Tab', 'In the text: take the highlighted suggestion for the word you type (Up / Down for the next ones, Esc hides them)'],
   ['n', 'Notes'],
   ['d / r / p', 'Date / reminder / repeat (tasks)'],
   ['w', 'State: Normal, Waiting or Later (tasks)'],

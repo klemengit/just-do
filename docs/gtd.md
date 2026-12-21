@@ -122,6 +122,18 @@ them. With none, only the editor chip shows; in Simple style nothing does.
 - Rows show a small place label, except on Next with a place picked. Today and Projects show the label, no filter.
 - Removing a context leaves the key on its tasks; they show under All only.
 
+## Suggestions while typing
+
+While you type the text of a task (add box or task window), the unfinished word at the caret is matched against
+your places, areas, projects, tags, lists and the states Waiting and Someday (for shopping lists: stores and
+tags). Case and accents do not matter ("ratec" finds Rateče); a name matches when it starts with the word or one
+of its words does. Up to 5 show in a row, the first highlighted. Tab takes the highlighted one, Up and Down move
+the highlight, Esc hides the row for this word, a tap takes one. Enter never takes a suggestion: with none taken,
+the text stays as written. Taking one removes the word from the text and sets the value, as its chip would; in
+the add box it shows as a chip you can clear before adding. A picked list or project decides where the task
+goes (a project makes it a step); the last pick wins. Suggestions need 2 letters, skip words inside a date or
+repeat phrase and links, and only offer what the list and the style allow (Simple style: lists and tags).
+
 ## Projects and subtasks
 
 A project is a top-level item with `kind: "project"`. It has `name`, `goal`

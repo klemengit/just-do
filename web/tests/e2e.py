@@ -368,7 +368,7 @@ def main():
                 esc_all(page)
                 # the remaining checks run with older prefs (legacy keys must not break anything)
                 page.evaluate(f"localStorage.setItem('todo-prefs', JSON.stringify({OLD_PREFS}))")
-                page.reload()
+                safe_reload(page)
                 expect(page.locator("#list-name")).to_have_text(shop)
                 page.wait_for_timeout(500)
                 blur_all(page)
@@ -623,7 +623,7 @@ def main():
                 # tap the header: collapse, survives a reload, tap again: expand
                 grp.locator(".ghead-btn").click()
                 expect(grp.locator(".t")).to_have_count(0)
-                page.reload()
+                safe_reload(page)
                 expect(page.locator("#list-name")).to_have_text(shop)
                 expect(page.locator("section.tag-group[data-tag=mealprep] .t")).to_have_count(0)
                 page.locator("section.tag-group[data-tag=mealprep] .ghead-btn").click()
@@ -710,7 +710,7 @@ def main():
                 page.locator("#dlg-sub [data-pref=next] [data-v=true]").click()
                 esc_all(page)
                 expect(page.locator("#tabs [data-tab=next]")).to_have_count(1)
-                page.reload()  # persisted per device
+                safe_reload(page)  # persisted per device
                 expect(page.locator("#tabs [data-tab=next]")).to_have_count(1)
                 # row swipe (default mode): right ticks; left on a shopping row deletes
                 def swipe_row(text, dx):
@@ -743,7 +743,7 @@ def main():
                 expect(page.locator("#toast")).to_contain_text("Deleted")
                 # restore defaults
                 page.evaluate(f"localStorage.setItem('todo-prefs', JSON.stringify({OLD_PREFS}))")
-                page.reload()
+                safe_reload(page)
                 expect(page.locator("#list-name")).to_have_text(shop)
 
             if a.user2:
@@ -1128,6 +1128,8 @@ def main():
                     expect(page.locator("#dlg-edit .sh-text")).to_have_value("a b")
                     page.fill("#dlg-edit .sh-text", f"keys {tag}")
                     # Esc leaves the field, then closes the sheet
+                    if page.locator("#dlg-edit .sug-b").count():  # the run tag in the text matches a list name: Esc hides that row first
+                        page.keyboard.press("Escape")
                     page.keyboard.press("Escape")
                     expect(sheet).to_be_visible()
                     assert page.evaluate("document.activeElement.id") == "dlg-edit"
@@ -1266,7 +1268,7 @@ def main():
                     expect(page.locator("#toast")).to_be_hidden()
                     # the setting turns the toast off
                     page.evaluate("localStorage.setItem('todo-prefs', JSON.stringify({undoTick: false}))")
-                    page.reload()
+                    safe_reload(page)
                     open_list(page, "Inbox")
                     page.evaluate("document.getElementById('toast').hidden = true")
                     row(page, t).locator("[data-act=tick]").click()
@@ -1275,7 +1277,7 @@ def main():
                     expect(page.locator("#toast")).to_be_hidden()
                 finally:
                     page.evaluate("localStorage.removeItem('todo-prefs')")
-                    page.reload()
+                    safe_reload(page)
                     page.set_viewport_size({"width": 390, "height": 844})
                     blur_all(page)
                     open_list(page, shop)
@@ -1294,7 +1296,7 @@ def main():
                 esc_all(page)
                 page.evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())")
                 page.evaluate("localStorage.removeItem('todo-prefs')")
-                page.reload()
+                safe_reload(page)
                 open_list(page, shop)
 
             check("settings: Undo after ticking, on by default", tick_setting)
@@ -1346,7 +1348,7 @@ def main():
                     page.set_viewport_size({"width": 390, "height": 844})
                     # turning both off restores the normal layout
                     page.evaluate("localStorage.setItem('todo-prefs', JSON.stringify({}))")
-                    page.reload()
+                    safe_reload(page)
                     open_list(page, "Inbox")
                     open_menu(page)
                     page.click("#dlg-lists [data-act=settings]")
@@ -1368,7 +1370,7 @@ def main():
                     page.evaluate("document.querySelectorAll('dialog[open]').forEach((d) => d.close())")
                     page.evaluate("localStorage.removeItem('todo-prefs')")
                     page.set_viewport_size({"width": 390, "height": 844})
-                    page.reload()
+                    safe_reload(page)
                     open_list(page, shop)
 
             check("settings: circle on the right, tasks at the bottom", one_hand_prefs)
@@ -1714,13 +1716,15 @@ def main():
             def bare_store():
                 lidl = page.locator("#chips .chip[data-store=Lidl]")
                 hofer = page.locator("#chips .chip[data-store=Hofer]")
+                sug_hofer = page.locator("#sug .sug-b[data-sug=Hofer]")
                 fill_add(page, f"leeks {tag} ho")
-                expect(hofer).to_be_visible()
+                expect(sug_hofer).to_be_visible()  # the matching store is in the suggestion row, not twice
+                expect(hofer).to_have_count(0)
                 expect(lidl).to_have_count(0)
                 fill_add(page, f"leeks {tag} h")  # one letter: no filtering
                 expect(lidl).to_be_visible()
                 fill_add(page, f"leeks {tag} ho")
-                hofer.click()
+                sug_hofer.click()
                 expect(page.locator("#add-input")).to_have_value(f"leeks {tag}")
                 expect(hofer).to_have_attribute("aria-pressed", "true")
                 expect(lidl).to_be_visible()
@@ -1811,7 +1815,7 @@ def main():
                 expect(page.locator("#toast")).to_contain_text("notifications are off", timeout=10000)
                 it = wait_for(lambda: (api.item(rem_text) or {}).get("remind_at"), what="remind_at on server")
                 assert it.endswith("Z"), it
-                page.reload()
+                safe_reload(page)
                 expect(row(page, rem_text).locator(".meta .remind")).to_have_text("Tomorrow 9:00")
                 synced(page, rem_text)
 
@@ -1823,7 +1827,7 @@ def main():
                 item_id = str(uuid.uuid4())
                 late = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=20)).strftime("%Y-%m-%dT%H:%M:%SZ")
                 api.c.post("/api/items", json={"id": item_id, "list_id": inbox_id, "text": pp_text, "remind_at": late}).raise_for_status()
-                page.reload()
+                safe_reload(page)
                 open_list(page, "Inbox")
                 bell = row(page, pp_text).locator(".meta .remind.late")
                 expect(bell).to_be_visible()
@@ -1848,7 +1852,7 @@ def main():
                 page.click("#toast button")
                 expect(row(page, pp_text).locator(".meta .remind.late")).to_be_visible()
                 api.c.delete(f"/api/items/{item_id}")
-                page.reload()
+                safe_reload(page)
 
             check("postpone sheet: tap late bell, In 1 hour moves remind_at", postpone_sheet)
 
@@ -1870,7 +1874,7 @@ def main():
                 page.keyboard.press("Escape")
                 expect(page.locator("#dlg-lists")).not_to_be_visible()
                 history_settled(page)
-                page.reload()
+                safe_reload(page)
                 expect(row(page, late_text)).to_be_visible()
                 page.wait_for_timeout(1000)
                 expect(page.locator("dialog[open]")).to_have_count(0)
@@ -1971,7 +1975,7 @@ def main():
                 page.click("#dlg-edit button[type=submit]")
                 expect(row(page, rem_text).locator(".meta .remind [data-mail=on]")).to_be_visible()
                 assert wait_for(lambda: (api.item(rem_text) or {}).get("remind_email") is True, what="remind_email on server")
-                page.reload()
+                safe_reload(page)
                 expect(row(page, rem_text).locator(".meta .remind [data-mail=on]")).to_be_visible()
                 synced(page, rem_text)
                 # clearing the reminder clears the flag
@@ -2080,6 +2084,7 @@ def main():
                 page.click("#dlg-edit [data-act=cancel]")
                 expect(page.locator("#add-input")).to_have_value("keep me")
                 expect(page.locator("#add-input")).to_be_focused()
+                page.wait_for_timeout(300)  # the sheet's close event opens the add window once more; let it come first
                 fill_add(page, "")
                 blur_all(page)
 
@@ -2117,7 +2122,7 @@ def main():
                 # Subtasks only exist in kept lists now (an Inbox task with steps is a project).
                 kept = f"Busy {tag}"
                 api.c.post("/api/lists", json={"name": kept, "kind": "tasks"}).raise_for_status()
-                page.reload()
+                safe_reload(page)
                 expect(page.locator("#list-name")).not_to_have_text("Lists", timeout=10000)
                 open_list(page, kept)
                 parent = f"busy parent {tag}"
@@ -2520,7 +2525,7 @@ def main():
                     blur_all(page)
                 finally:
                     api.set_stores(orig)
-                    page.reload()
+                    safe_reload(page)
 
             check("stores editor: add, dedupe, drag, delete, rename, save", stores_editor)
 
@@ -2532,7 +2537,7 @@ def main():
                 blur_all(page)
                 move_item(page, text, shop)
                 expect(row(page, text)).to_have_count(0)
-                page.reload()
+                safe_reload(page)
                 expect(page.locator("#list-name")).to_have_text("Inbox", timeout=10000)
                 expect(row(page, text)).to_have_count(0)
                 open_list(page, shop)
@@ -2736,7 +2741,7 @@ def main():
             check("checklist list: Reset unticks done items and syncs", checklist_reset)
 
             def focus_on_open():
-                page.reload()
+                safe_reload(page)
                 # desktop: the field stays closed until q; the "+ Add item" row is shown instead
                 expect(page.locator("#add-open")).to_be_visible()
                 expect(page.locator("#add-input")).to_be_hidden()
@@ -2769,7 +2774,7 @@ def main():
                 api_add(shop_id, f"td-shop {tag}", t.isoformat())
                 page.set_viewport_size({"width": 1280, "height": 800})
                 try:
-                    page.reload()
+                    safe_reload(page)
                     expect(page.locator("#list-name")).not_to_have_text("Lists", timeout=10000)
                     page.locator("#side-lists .menu-btn", has=page.locator(".name", has_text="Today")).click()
                     expect(page.locator("#list-name")).to_have_text("Today")
@@ -2859,7 +2864,7 @@ def main():
                 c = page.locator("#dlg-sub .swatch[aria-pressed=true]").get_attribute("data-c")
                 esc_all(page)
                 expect(page.locator("#dlg-lists")).not_to_be_visible()
-                page.reload()
+                safe_reload(page)
                 open_menu(page)
                 expect(page.locator("#dlg-lists .menu-li[data-list=today]")).to_have_attribute("data-c", c)
                 page.keyboard.press("Escape")
@@ -2896,7 +2901,7 @@ def main():
                     other = next(l["id"] for l in api.c.get("/api/lists").json() if l["name"] == f"Work {tag}")
                     api_add(other, f"Češnje {tag}", None, "sladke zelo")
                     api_add(inbox_id, f"kaj drugega {tag}")
-                    page.reload()
+                    safe_reload(page)
                     expect(page.locator("#list-name")).not_to_have_text("Lists", timeout=10000)
                     open_list(page, "Inbox")
                     page.keyboard.press("/")
@@ -3012,7 +3017,7 @@ def main():
             def gtd_reload():
                 for n in range(3):  # a service-worker update can abort a reload
                     try:
-                        page.reload()
+                        safe_reload(page)
                         break
                     except Exception:  # noqa: BLE001
                         if n == 2:
@@ -4766,7 +4771,7 @@ def main():
                 page.set_viewport_size({"width": 1280, "height": 800})
                 try:
                     page.goto(base + "#today")  # a link to Today opens Next
-                    page.reload()
+                    safe_reload(page)
                     expect(page.locator("#list-name")).to_have_text("Next", timeout=10000)
                     side = page.locator("#side-lists .menu-btn .name")
                     expect(side.filter(has_text=re.compile("^(Today|Focus)$"))).to_have_count(0)
@@ -4816,7 +4821,7 @@ def main():
                     esc_all(page)
                     expect(side.filter(has_text=re.compile("^Today$"))).to_have_count(1)
                     expect(side.filter(has_text=re.compile("^Focus$"))).to_have_count(1)
-                    page.reload()
+                    safe_reload(page)
                     expect(page.locator("#list-name")).not_to_have_text("Lists", timeout=10000)
                     gtd_open("Today")
                     texts = page.locator("#items .row .t").all_inner_texts()
@@ -5078,6 +5083,16 @@ def main():
                     expect(sheet.locator("[data-pick='context-none']")).to_be_focused()
                     page.keyboard.press("c")  # closes the row
                     expect(sheet.locator("[data-pick]")).to_have_count(0)
+                    page.keyboard.press("Escape")
+                    # The same for e: the text field keeps the focus.
+                    row(page, f"cx-keys {tag}").locator("[data-act=edit]").evaluate("""async (b) => {
+                        b.click();
+                        await null;  // a real key comes in its own task
+                        document.querySelector('#dlg-edit').dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }));
+                        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    }""")
+                    expect(sheet.locator(".sh-text")).to_be_focused()
+                    page.keyboard.press("Escape")
                     label = lambda chip: sheet.locator(f"[data-chip={chip}] .sc-label")
                     page.keyboard.press("c")
                     expect(sheet.locator("[data-pick='context-none']")).to_be_focused()
@@ -5147,6 +5162,233 @@ def main():
                     page.set_viewport_size({"width": 390, "height": 844})
 
             check("contexts: a new place typed in the editor (Enter, Add, Save) is added and set", cx_new_place)
+
+            # ----- word suggestions: the unfinished word at the caret offers places, projects, lists, stores, tags -----
+            sg = {}
+
+            def sg_setup():
+                if "list" in sg:
+                    return
+                sg["list"] = api.c.post("/api/lists", json={"name": f"Sug {tag}", "kind": "tasks"}).json()["id"]
+                sg["shop"] = api.c.post("/api/lists", json={"name": f"SugShop {tag}", "kind": "shopping"}).json()["id"]
+                sg["tasks"] = api.c.post("/api/me/tasks").json()["id"]
+                sg["proj"] = sub_add(f"Holiday plan {tag}", list_id=sg["tasks"], kind="project", name=f"Holiday plan {tag}")
+
+            def sg_frames():  # the sheet takes the focus again in its first frame; keys must come after it
+                page.evaluate("new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+            def sg_item(text):
+                return next((x for x in api.items() if x["text"] == text and not x["deleted"]), None)
+
+            def sg_open(name):
+                api.c.patch("/api/me", json={"contexts": CX}).raise_for_status()
+                sg_setup()
+                gtd_reload()
+                gtd_open(name)
+
+            def sug_add_box():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    sg_open(f"Sug {tag}")
+                    open_add(page)
+                    inp = page.locator("#add-input")
+                    dlg = page.locator("#dlg-quick")
+                    row_ = page.locator("#sug .sug-b")
+                    page.keyboard.type(f"{tag} call Ana hom")
+                    expect(row_.first).to_contain_text("Home")
+                    expect(row_.first).to_have_attribute("data-hi", "1")
+                    expect(row_.first.locator(".sug-tab")).to_be_visible()
+                    gtd_shot("sug-add.png")
+                    page.keyboard.press("Tab")
+                    expect(inp).to_have_value(f"{tag} call Ana")
+                    expect(inp).to_be_focused()
+                    expect(page.locator("#sug")).to_be_hidden()
+                    expect(page.locator("#chips [data-pend=context]")).to_contain_text("Home")
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: (sg_item(f"{tag} call Ana") or {}).get("context") == "home", what="context from the suggestion")
+                    expect(page.locator("#chips [data-pend]")).to_have_count(0)
+                    # second best: ArrowDown + Tab; a project makes the new item a step of it
+                    page.keyboard.type(f"{tag} call Bob ho")
+                    expect(row_.nth(0)).to_contain_text("Home")
+                    expect(row_.nth(1)).to_contain_text("Holiday plan")
+                    page.keyboard.press("ArrowDown")
+                    expect(row_.nth(1)).to_have_attribute("data-hi", "1")
+                    page.keyboard.press("ArrowDown")  # wraps (two matches here, or more with other projects)
+                    page.keyboard.press("ArrowUp")
+                    expect(row_.nth(1)).to_have_attribute("data-hi", "1")
+                    page.keyboard.press("Tab")
+                    expect(page.locator("#chips [data-pend=project]")).to_contain_text("Holiday plan")
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: (sg_item(f"{tag} call Bob") or {}).get("parent_id") == sg["proj"], what="step of the picked project")
+                    assert sg_item(f"{tag} call Bob")["list_id"] == sg["tasks"]
+                    # no pick: the text stays as written, no context; Enter never takes a suggestion
+                    page.keyboard.type("call home")
+                    expect(row_.first).to_contain_text("Home")
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: sg_item("call home") is not None, what="call home added")
+                    assert not sg_item("call home").get("context") and sg_item("call home")["list_id"] == sg["list"], sg_item("call home")
+                    # Esc hides the row for this word and keeps the window; with no row it closes as before
+                    page.keyboard.type(f"{tag} xx hom")
+                    expect(row_.first).to_be_visible()
+                    page.keyboard.press("Escape")
+                    expect(page.locator("#sug")).to_be_hidden()
+                    expect(dlg).to_be_visible()
+                    expect(inp).to_have_value(f"{tag} xx hom")
+                    page.keyboard.press("e")
+                    expect(page.locator("#sug")).to_be_hidden()
+                    page.keyboard.press("Backspace")
+                    page.keyboard.press("Backspace")
+                    expect(page.locator("#sug")).to_be_hidden()  # still the same word
+                    page.keyboard.type(" ho")
+                    expect(row_.first).to_be_visible()  # a new word shows the row again
+                    page.keyboard.press("Escape")
+                    page.keyboard.press("Escape")
+                    expect(dlg).to_be_hidden()
+                    # diacritics: "ratec" finds Rateče; More... carries the pick into the task window
+                    open_add(page)
+                    page.keyboard.type(f"{tag} visit ratec")
+                    expect(row_.first).to_contain_text("Rateče")
+                    page.keyboard.press("Tab")
+                    page.locator("#chips [data-more]").click()
+                    sheet = page.locator("#dlg-edit")
+                    expect(sheet.locator("[data-chip=context] .sc-label")).to_have_text("Rateče")
+                    expect(sheet.locator("textarea[name=text]")).to_have_value(f"{tag} visit")
+                    sheet.locator("[data-act=save]").click()
+                    wait_for(lambda: (sg_item(f"{tag} visit") or {}).get("context") == "ratece", what="context carried into the new-item window")
+                finally:
+                    page.evaluate("document.getElementById('dlg-quick')?.close()")
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: word suggestions in the add box (Tab, arrows, Esc, Rateče, More)", sug_add_box)
+
+            def sug_task_window():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    sg_open(f"Sug {tag}")
+                    sub_add(f"{tag} sug-e", list_id=sg["list"])
+                    gtd_reload()
+                    gtd_open(f"Sug {tag}")
+                    sheet = page.locator("#dlg-edit")
+                    ta = sheet.locator("textarea[name=text]")
+                    row(page, f"{tag} sug-e").locator("[data-act=edit]").click()
+                    expect(page.locator("#dlg-edit")).to_be_focused()  # shortcut mode starts in the first frame
+                    sg_frames()
+                    page.keyboard.press("e")
+                    page.keyboard.type(" hom")
+                    row_ = sheet.locator(".sug-b")
+                    expect(row_.first).to_contain_text("Home")
+                    expect(row_.first).to_have_attribute("data-hi", "1")
+                    gtd_shot("sug-edit.png")
+                    page.keyboard.press("Tab")
+                    expect(ta).to_have_value(f"{tag} sug-e")
+                    expect(ta).to_be_focused()
+                    expect(sheet.locator("[data-chip=context] .sc-label")).to_have_text("Home")
+                    expect(sheet.locator(".sug")).to_be_hidden()
+                    # Esc hides the row and keeps the window
+                    page.keyboard.type(" offi")  # Home is set now and is not offered again
+                    expect(row_.first).to_contain_text("Office")
+                    page.keyboard.press("Escape")
+                    expect(sheet.locator(".sug")).to_be_hidden()
+                    expect(sheet).to_be_visible()
+                    for _ in range(5):
+                        page.keyboard.press("Backspace")
+                    # the project: second suggestion for "ho" is not needed, "holi" finds it
+                    page.keyboard.type(" holi")
+                    expect(row_.first).to_contain_text("Holiday plan")
+                    page.keyboard.press("Tab")
+                    expect(sheet.locator("[data-chip=project] .sc-label")).to_contain_text("Holiday plan")
+                    expect(ta).to_have_value(f"{tag} sug-e")
+                    sheet.locator("[data-act=save]").click()
+                    wait_for(lambda: (sg_item(f"{tag} sug-e") or {}).get("context") == "home" and sg_item(f"{tag} sug-e").get("parent_id") == sg["proj"], what="context and project saved")
+                finally:
+                    page.keyboard.press("Escape")
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: word suggestions in the task window (context, project, Esc)", sug_task_window)
+
+            def sug_shopping():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    sg_open(f"SugShop {tag}")
+                    open_add(page)
+                    inp = page.locator("#add-input")
+                    row_ = page.locator("#sug .sug-b")
+                    page.keyboard.type(f"{tag} milk hof")
+                    expect(row_.first).to_contain_text("Hofer")
+                    expect(page.locator("#chips [data-store='Hofer']")).to_have_count(0)  # not shown twice
+                    gtd_shot("sug-shop.png")
+                    page.keyboard.press("Tab")
+                    expect(inp).to_have_value(f"{tag} milk")
+                    expect(page.locator("#chips [data-store='Hofer']")).to_have_attribute("aria-pressed", "true")
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: (sg_item(f"{tag} milk") or {}).get("store") == "Hofer", what="store from the suggestion")
+                    page.evaluate("document.getElementById('dlg-quick')?.close()")
+                    # in the task window
+                    sub_add(f"{tag} bread", list_id=sg["shop"])
+                    gtd_reload()
+                    gtd_open(f"SugShop {tag}")
+                    row(page, f"{tag} bread").locator("[data-act=edit]").click()
+                    sheet = page.locator("#dlg-edit")
+                    expect(sheet).to_be_focused()
+                    sg_frames()
+                    page.keyboard.press("e")
+                    page.keyboard.type(" lid")
+                    expect(sheet.locator(".sug-b").first).to_contain_text("Lidl")
+                    page.keyboard.press("Tab")
+                    expect(sheet.locator("[data-chip=store] .sc-label")).to_have_text("Lidl")
+                    expect(sheet.locator("textarea[name=text]")).to_have_value(f"{tag} bread")
+                    sheet.locator("[data-act=save]").click()
+                    wait_for(lambda: (sg_item(f"{tag} bread") or {}).get("store") == "Lidl", what="store set in the task window")
+                finally:
+                    page.evaluate("document.getElementById('dlg-quick')?.close()")
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: word suggestions for stores (add box and task window)", sug_shopping)
+
+            def sug_phone():
+                api.c.patch("/api/me", json={"contexts": CX}).raise_for_status()
+                sg_setup()
+                tctx = p.chromium.launch_persistent_context(
+                    tempfile.mkdtemp(), headless=not a.headed, viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+                try:
+                    tp = tctx.new_page()
+                    login(tp, base, a.user, a.password)
+                    tp.wait_for_timeout(1000)  # the boot sync
+                    tp.locator("#tabs [data-tab=lists]").tap()
+                    tp.locator("#items .lists-screen .menu-li", has=tp.locator(".name", has_text=f"Sug {tag}")).first.locator(".menu-btn").tap()
+                    expect(tp.locator("#list-name")).to_have_text(f"Sug {tag}")
+                    inp = tp.locator("#add-input")
+                    inp.tap()
+                    tp.keyboard.type(f"{tag} tap ho")
+                    row_ = tp.locator("#sug .sug-b")
+                    expect(row_.first).to_contain_text("Home")
+                    expect(row_.nth(1)).to_contain_text("Holiday plan")
+                    expect(tp.locator("#sug .sug-tab")).to_be_hidden()  # no Tab key on a phone
+                    shots = os.environ.get("GTD_SHOTS")
+                    if shots:
+                        os.makedirs(shots, exist_ok=True)
+                        tp.emulate_media(color_scheme="dark")
+                        tp.wait_for_timeout(200)
+                        tp.screenshot(path=str(Path(shots) / "sug-phone.png"))
+                        tp.emulate_media(color_scheme="light")
+                    fits = tp.evaluate("""() => { const r = document.querySelector('#sug').getBoundingClientRect();
+                      return [document.documentElement.scrollWidth <= innerWidth, r.left >= 0, r.right <= innerWidth + 1]; }""")
+                    assert fits == [True, True, True], fits
+                    row_.nth(1).tap()  # the project: tapping takes it and the field keeps the focus
+                    expect(inp).to_have_value(f"{tag} tap")
+                    expect(inp).to_be_focused()
+                    expect(tp.locator("#chips [data-pend=project]")).to_be_visible()
+                    tp.locator("#chips [data-pend=project]").tap()  # the x takes it back
+                    expect(tp.locator("#chips [data-pend]")).to_have_count(0)
+                    tp.keyboard.type(" ho")
+                    expect(row_.first).to_be_visible()
+                    tp.locator("#add-form [type=submit]").tap()  # added as typed; no suggestions left behind
+                    expect(inp).to_have_value("")
+                    expect(row_).to_have_count(0)
+                finally:
+                    tctx.close()
+
+            check("contexts: word suggestions on a phone (tap, nothing overflows)", sug_phone)
 
             def cx_hidden_and_phone():
                 try:

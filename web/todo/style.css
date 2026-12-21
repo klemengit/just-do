@@ -480,6 +480,22 @@ a.menu-btn { color: inherit; text-decoration: none; }
 
 .chip-x { margin-left: 2px; font-size: 16px; line-height: 1; opacity: .8; }
 
+/* Suggestions for the word being typed (add box: row in the dock; task window: a row over the lines below the text). */
+.sug { display: flex; gap: 6px; padding: 4px 16px; overflow-x: auto; scrollbar-width: none; }
+.sug::-webkit-scrollbar { display: none; }
+.quick-add .sug { padding: 8px 0 0; }
+.sug-over {
+  position: absolute; left: -6px; right: -6px; top: calc(100% - 2px); z-index: 6; padding: 6px; border-radius: 12px;
+  background: var(--surface); box-shadow: var(--shadow-3), 0 0 0 1px var(--line);
+}
+.sug-b { flex: none; max-width: 78%; gap: 7px; scroll-snap-align: none; }
+.sug-n { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sug-k { flex: none; font-size: 11px; font-weight: 600; color: var(--muted); }
+.sug-b[data-hi] { background: var(--tint-soft); color: var(--fg); box-shadow: inset 0 0 0 2px var(--tint); }
+.sug-b[data-hi] .sug-k { color: var(--tint); }
+.sug-tab { display: none; font: inherit; font-size: 11px; font-weight: 700; line-height: 1; padding: 2px 5px; border-radius: 5px; color: var(--on-tint); background: var(--tint); }
+@media (hover: hover) and (pointer: fine) { .sug-tab { display: inline-block; } }
+
 /* ---------- compact edit sheet ---------- */
 .sheet-body:has(.sh) { padding: 2px 16px calc(8px + env(safe-area-inset-bottom)); }
 .sh { display: flex; flex-direction: column; gap: 2px; }
