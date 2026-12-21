@@ -82,12 +82,12 @@ function toast(text, action, ms = 4000) {
 async function loadState() {
   const r = await tx(['kv', 'lists', 'items', 'outbox', 'focus'], 'readonly', async (s) => {
     const g = (k) => req(s.kv.get(k));
-    const [token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, screens, lists, items, outbox, focus] = await Promise.all([
+    const [token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, screens, contexts, lists, items, outbox, focus] = await Promise.all([
       g('token'), g('user'), g('stores'), g('storeset'), g('current'), g('colors'), g('last_sync'), g('inbox_id'), g('snooze_min'), g('focus_limit'), g('review'), g('review_dirty'),
-      g('tasks_id'), g('lists_wizard_at'), g('areas'), g('screens'),
+      g('tasks_id'), g('lists_wizard_at'), g('areas'), g('screens'), g('contexts'),
       req(s.lists.getAll()), req(s.items.getAll()), req(s.outbox.getAll()), req(s.focus.getAll()),
     ]);
-    return { token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, screens, lists, items, outbox, focus };
+    return { token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, screens, contexts, lists, items, outbox, focus };
   });
   S.token = r.token || null;
   S.user = r.user || null;
@@ -98,6 +98,7 @@ async function loadState() {
   S.tasksId = r.tasksId || null;
   S.listsWizardAt = r.wizardAt ?? null;
   S.areas = Array.isArray(r.areas) ? r.areas : null;
+  S.contexts = Array.isArray(r.contexts) ? r.contexts : [];
   // Optional screens: off until the user turns them on. The sync keeps kv 'screens'; before the first sync the login's user has them.
   const scr = r.screens || r.user || {};
   S.focusOn = scr.focus_on === true;
@@ -200,10 +201,19 @@ const referenceItems = () => [...S.items.values()].filter((i) => i.kind === 'ref
 // Inbox or other lists. With an area picked, only items of that area show; items without one show under All.
 const areaList = () => (Array.isArray(S.areas) ? S.areas : DEFAULT_AREAS);
 const areaName = (k) => (k && areaList().find((a) => a.key === k)?.name) || null;
+// Contexts are places (Office, Home ...): a user setting, empty until set. An item has at most one; the Next
+// screen can show one place plus the items that fit anywhere. Not in Simple style.
+const contextList = () => (Array.isArray(S.contexts) ? S.contexts : []);
+const contextName = (k) => (k && contextList().find((c) => c.key === k)?.name) || null;
+const hasContexts = () => !simple() && contextList().length > 0;
+/** The place picked on the Next screen, or '' for All (a removed place counts as All). */
+const scopeContext = () => (hasContexts() && PREFS.context && contextList().some((c) => c.key === PREFS.context) ? PREFS.context : '');
 /** The area picked in the switch, or '' for All. An area removed meanwhile counts as All. */
 const scopeArea = () => (!simple() && PREFS.area && areaList().some((a) => a.key === PREFS.area) ? PREFS.area : '');
 /** A project step belongs to its project's area; anything else to its own. */
 const areaOf = (i) => (parentOf(i) || i).area || null;
+/** On Next: the items of the picked place plus those with no place (they fit anywhere). */
+const inContext = (items) => { const c = scopeContext(); return c ? items.filter((i) => !i.context || i.context === c) : items; };
 const scoped = (items) => { const a = scopeArea(); return a ? items.filter((i) => areaOf(i) === a) : items; };
 /** Screens the switch filters: Today, Focus, Waiting, Someday, Next actions, Projects, Reference and the Tasks list. */
 const scopedView = (id) => [TODAY_ID, FOCUS_ID, WAITING_ID, SOMEDAY_ID, NEXT_ID, PROJECTS_ID, REFERENCE_ID].includes(id) || (!!id && id === S.tasksId);
@@ -882,6 +892,9 @@ function itemRow(i, l, group = '', showList = false, o = {}) {
   if (l.kind === 'tasks' && !i.done && stateOf(i) === 'later') {
     meta.push(h('span', { class: 'statelbl later', 'data-state': 'later', text: i.state_date ? `Later: ${dueInfo(i.state_date)[0]}` : 'Someday' }));
   }
+  if (l.kind === 'tasks' && !i.done && hasContexts() && contextName(i.context) && !(scopeContext() && isNextTab(currentList()?.id))) {
+    meta.push(h('span', { class: 'tag ctx-tag', 'data-context': i.context, text: contextName(i.context) }));  // a picked place on Next already says it
+  }
   if (l.kind === 'tasks' && i.due) { const [t, c] = dueInfo(i.due); meta.push(h('span', { class: c, text: t })); }
   if (l.kind === 'tasks' && i.repeat && !i.done) meta.push(h('span', { class: 'rep', title: describeRepeat(i.repeat), 'aria-label': describeRepeat(i.repeat) }, icon('repeat')));
   if (l.kind === 'tasks' && i.remind_at && !i.done) {
@@ -988,6 +1001,14 @@ function expandKey(id, want) {
   return true;
 }
 
+/** Next only: All and one chip per place; a picked place also shows the tasks that fit anywhere. Hidden without contexts. */
+function contextBar() {
+  const cur = scopeContext();
+  return h('div', { class: 'area-sw ctx-sw', role: 'group', 'aria-label': 'Context', 'data-k': 'ctxbar' },
+    [['', 'All'], ...contextList().map((c) => [c.key, c.name])].map(([k, n]) => h('button', { type: 'button', class: 'asw-b', 'data-ctx': k,
+      'aria-pressed': String(cur === k), title: k ? `Show ${n} and tasks that fit anywhere` : 'Show every place', text: n, onclick: () => setPref('context', k) })));
+}
+
 /** The three tabs at the top of Next: the same tasks and project steps, grouped by state. */
 function nextTabs(cur) {
   const count = (id) => scoped({ [NEXT_ID]: proj.nextItems(), [WAITING_ID]: waitingItems(), [SOMEDAY_ID]: somedayItems() }[id]).length;
@@ -1020,6 +1041,7 @@ function buildItems(l) {
     return frag;
   }
   if (isNextTab(l.id)) frag.append(nextTabs(l.id));
+  if (l.id === NEXT_ID && hasContexts()) frag.append(contextBar());
   if (l.id === WAITING_ID) {
     const its = scoped(waitingItems());
     if (!its.length) frag.append(h('div', { class: 'empty' }, icon('sun'), h('h2', { text: 'Nothing waiting' }), h('p', { text: 'Tasks you wait on someone for show here, with the follow-up date.' })));
@@ -1452,6 +1474,16 @@ async function postponeItems(items, due) {
     run: () => commit(items.map((i) => ({ entity: 'item', id: i.id, fields: { due: i.due || null } }))) });
 }
 
+/** Set (or clear, with null) the context of items, with an undo toast. */
+async function setContext(items, key) {
+  const todo = items.filter((it) => (it.context || null) !== key);
+  if (!todo.length) return;
+  S.sel = null;
+  await commit(todo.map((it) => ({ entity: 'item', id: it.id, fields: { context: key } })));
+  toast(`${key ? contextName(key) || key : 'No context'}: ${todo.length === 1 ? clip(todo[0].text) : plural(todo.length, 'task', 'tasks')}`, { label: 'Undo',
+    run: () => commit(todo.map((it) => ({ entity: 'item', id: it.id, fields: { context: it.context || null } }))) });
+}
+
 /**
  * Right-click (or Shift+F10) menu of a task row. When a selection is active and the row is in it,
  * the menu acts on the whole selection through the selection actions.
@@ -1486,12 +1518,17 @@ function openTaskMenu(id, x, y, opts = {}) {
     isSub && { label: 'Make top-level', run: () => makeTopLevel(i) },
     !isSub && !own && !KIDS.get(id)?.length && { label: 'Make subtask of…', run: () => parentSheet(i) },
   ].filter(Boolean) : [];
+  const contextEntry = open && hasContexts() ? [{ label: 'Context', hint: 'c', key: 'c', items: [
+    { label: 'No context', run: () => setContext(items, null) },
+    ...contextList().map((c) => ({ label: c.name, run: () => setContext(items, c.key) })),
+  ] }] : [];
   const list = [
     !multi && { label: 'Edit', hint: 'Enter', run: () => openEdit(id) },
     { label: allDone ? 'Not done' : 'Complete', hint: 'x', key: 'x', run: act(() => toggleDone(id, null), selDone) },
     ...postpone,
     ...states,
     ...subs,
+    ...contextEntry,
     { label: 'Move to…', hint: 'l', key: 'l', run: act(() => moveSheet([i]), selMove) },
     tasks && !allDone && items.some(projectable) && { label: 'Move to project…', hint: 'p', key: 'p', run: act(() => projectSheet([i]), selProject) },
     { sep: true },
@@ -1905,7 +1942,7 @@ for (const d of document.querySelectorAll('dialog.sheet')) {
 
 const LAPTOP = matchMedia('(hover: hover) and (pointer: fine)');
 /** Keys of the edit sheet on a laptop (shown as badges by the CSS through data-key). */
-const SHEET_KEYS = { date: 'd', remind: 'r', repeat: 'p', store: 's', list: 'l', tag: 't', state: 'w', focus: 'f', area: 'a', project: 'g' };
+const SHEET_KEYS = { date: 'd', remind: 'r', repeat: 'p', store: 's', list: 'l', tag: 't', state: 'w', focus: 'f', area: 'a', project: 'g', context: 'c' };
 $('#dlg-edit').addEventListener('keydown', (e) => {
   const d = $('#dlg-edit');
   if (e.defaultPrevented || e.isComposing || !LAPTOP.matches) return;
@@ -1966,7 +2003,7 @@ function openNewItem() {
 function openItemSheet(i, isNew, opts = {}) {
   const st = { text: i.text, tags: normalizeTags(i.tags), stores: splitStores(i.store), other: '', due: i.due || '', remind: i.remind_at || null, repeat: i.repeat || null,
     orig: { due: i.due || '', remind: i.remind_at || null, repeat: i.repeat || null }, rmatch: null,
-    state: stateOf(i), wfor: i.waiting_for || null, sdate: i.state_date || null, area: isNew ? newArea(S.lists.get(i.list_id)) : i.area || null,
+    state: stateOf(i), wfor: i.waiting_for || null, sdate: i.state_date || null, area: isNew ? newArea(S.lists.get(i.list_id)) : i.area || null, context: i.context || null,
     notes: i.notes || '', listId: i.list_id, email: !!i.remind_email, emailHint: false, open: opts.date && S.lists.get(i.list_id)?.kind === 'tasks' ? 'date' : null, auto: null, match: null, dropped: new Set(), datePick: !!opts.pick, remindPick: false };
   const known = storeInfo().known;
   S.sheetNew = isNew;
@@ -2110,6 +2147,7 @@ function openItemSheet(i, isNew, opts = {}) {
     };
 
     /** Area: tasks and projects of task lists; a project step follows its project. */
+    const hasContext = () => !simple() && !isShop() && (contextList().length > 0 || !!st.context);
     const hasArea = () => !simple() && !isShop() && !(i.parent_id && parentOf(i)) && (areaList().length > 0 || !!st.area);
     const stateLabel = () => st.state === 'waiting' ? `Waiting${st.wfor ? `: ${st.wfor}` : ''}${st.sdate ? ` · ${dueInfo(st.sdate)[0]}` : ''}`
       : st.state === 'later' ? (st.sdate ? `Later: ${dueInfo(st.sdate)[0]}` : 'Someday') : 'State';
@@ -2134,6 +2172,7 @@ function openItemSheet(i, isNew, opts = {}) {
         }),
         !simple() && !shop && chip('state', st.state === 'waiting' ? '⏳' : st.state === 'later' ? '💤' : '○', stateLabel(), st.state !== 'normal',
           () => { st.state = 'normal'; st.wfor = null; st.sdate = null; paintChips(); }),
+        hasContext() && chip('context', '⌖', contextName(st.context) || st.context || 'Context', !!st.context, () => { st.context = null; paintChips(); }),
         hasArea() && chip('area', '◐', areaName(st.area) || st.area || 'Area', !!st.area, () => { st.area = null; paintChips(); }),
         showFocus() && !shop && !isNew && !i.done && st.state === 'normal' && h('span', { class: 'sc', 'data-set': String(S.focus.has(i.id)), 'data-key': SHEET_KEYS.focus },
           h('button', { type: 'button', class: 'sc-main', 'data-chip': 'focus', 'aria-pressed': String(S.focus.has(i.id)), onclick: () => toggleFocus(i.id) },
@@ -2150,6 +2189,9 @@ function openItemSheet(i, isNew, opts = {}) {
       if (st.open === 'area' && hasArea()) {
         picks = [pick('No area', 'area-none', close(() => { st.area = null; }), !st.area),
           ...areaList().map((a) => pick(a.name, `area:${a.key}`, close(() => { st.area = a.key; }), st.area === a.key))];
+      } else if (st.open === 'context' && hasContext()) {
+        picks = [pick('No context', 'context-none', close(() => { st.context = null; }), !st.context),
+          ...contextList().map((c) => pick(c.name, `context:${c.key}`, close(() => { st.context = c.key; }), st.context === c.key))];
       } else if (st.open === 'state') {
         const set = (state, d = null) => close(() => { st.state = state; st.wfor = null; st.sdate = d; });
         const when = h('input', { type: 'date', name: 'state-pick', class: 'sp-in', 'aria-label': st.state === 'waiting' ? 'Follow-up date' : 'Return date', value: st.sdate || '',
@@ -2410,6 +2452,7 @@ function openItemSheet(i, isNew, opts = {}) {
       if (JSON.stringify(tags) !== JSON.stringify(normalizeTags(i.tags))) f.tags = tags.length ? tags : null;
       if (st.notes !== (i.notes || '')) f.notes = st.notes;
       if (hasArea() && (st.area || null) !== (i.area || null)) f.area = st.area || null;
+      if (hasContext() && (st.context || null) !== (i.context || null)) f.context = st.context || null;
       const moved = st.listId !== i.list_id;
       const wasSub = !!parentOf(i);
       if (moved) f.list_id = st.listId;
@@ -2464,8 +2507,10 @@ function openItemSheet(i, isNew, opts = {}) {
       if (st.notes) fields.notes = st.notes;
       const area = hasArea() ? st.area || null : null;
       if (area) fields.area = area;
+      const context = hasContext() ? st.context || null : null;
+      if (context) fields.context = context;
       const ts = nextTs();
-      const base = { id: i.id, list_id: l.id, text, store, tags: tags.length ? tags : null, notes: st.notes, done: false, done_at: null, due, remind_at: remind, remind_email: mail, repeat, area,
+      const base = { id: i.id, list_id: l.id, text, store, tags: tags.length ? tags : null, notes: st.notes, done: false, done_at: null, due, remind_at: remind, remind_email: mail, repeat, area, context,
         position: ts, deleted: false, created_by: S.user?.id ?? null, created_at: ts };
       $('#dlg-edit').close();
       const input = $('#add-input');
@@ -2483,7 +2528,7 @@ function openItemSheet(i, isNew, opts = {}) {
 // Per-device settings (not synced).
 // `tabList` is the one list pinned into the phone bottom bar. Older saves may still hold strip, pills, waiting,
 // someday and swipe 'lists': they are ignored (the strip, the pills and list swiping are gone).
-const PREF_DEFAULTS = { area: '', swipe: 'menu', tabList: '', next: true, projects: true, reference: true, undoTick: true, tickRight: false, bottomList: false, fixedOrder: ['today', 'inbox', 'focus', 'next', 'projects'] };
+const PREF_DEFAULTS = { area: '', context: '', swipe: 'menu', tabList: '', next: true, projects: true, reference: true, undoTick: true, tickRight: false, bottomList: false, fixedOrder: ['today', 'inbox', 'focus', 'next', 'projects'] };
 const PREFS = { ...PREF_DEFAULTS };
 try { Object.assign(PREFS, JSON.parse(localStorage.getItem('todo-prefs') || '{}')); } catch { /* use defaults */ }
 if (PREFS.swipe !== 'tick') PREFS.swipe = 'menu';
@@ -2811,6 +2856,7 @@ const settingsSummary = {
   reminders: () => S.user?.email || 'No email',
   focus: () => (S.focusLimit > 0 ? `Up to ${S.focusLimit}` : 'No limit'),
   areas: () => areaList().map((a) => a.name).join(' · ') || 'None',
+  contexts: () => contextList().map((c) => c.name).join(' · ') || 'None',
   review: () => review.summary(),
 };
 
@@ -2843,6 +2889,7 @@ function openSettings(start) {
       h('p', { class: 'hint-txt', text: 'The circle moves to the right edge, and the list sits just above the add box. Saved on this device only.' })) },
     focus: { title: 'Focus', icon: 'sun', body: () => focusForm() },
     areas: { title: 'Areas', icon: 'menu', body: () => areasForm(() => { const el = body().querySelector('[data-sum="areas"]'); if (el) el.textContent = settingsSummary.areas(); }) },
+    contexts: { title: 'Contexts', icon: 'pin', body: () => contextsForm(() => { const el = body().querySelector('[data-sum="contexts"]'); if (el) el.textContent = settingsSummary.contexts(); }) },
     review: { title: 'Weekly review', icon: 'check', body: () => review.settingsForm() },
     reminders: { title: 'Reminders', icon: 'bell', body: () => h('div', null,
       h('div', { class: 'tgroup' }, snoozeSeg(),
@@ -2859,7 +2906,7 @@ function openSettings(start) {
     h('h2', { text: 'Settings' }),
     h('div', { class: 'me' }, h('span', { class: 'avatar', text: initials(S.user) }),
       h('div', null, h('b', { text: S.user?.display_name || S.user?.username || '' }), h('small', { text: S.user?.username || '' }))),
-    h('ul', { class: 'menu set-list' }, Object.entries(PAGES).filter(([key]) => (key !== 'focus' || S.focusOn) && !(simple() && ['focus', 'areas', 'review'].includes(key))).map(([key, pg]) =>
+    h('ul', { class: 'menu set-list' }, Object.entries(PAGES).filter(([key]) => (key !== 'focus' || S.focusOn) && !(simple() && ['focus', 'areas', 'contexts', 'review'].includes(key))).map(([key, pg]) =>
       h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-page': key, onclick: () => go(key) },
         icon(pg.icon), h('span', { class: 'name', text: pg.title }),
         h('span', { class: 'sum', 'data-sum': key, text: settingsSummary[key]?.() ?? '' }), icon('right', 'go'))))),
@@ -2907,50 +2954,65 @@ function areaKey(name, taken) {
   return k;
 }
 
-/** Settings page for the areas (a server setting): rename, remove, add, then Save. */
-function areasForm(onSaved) {
-  const rows = areaList().map((a) => ({ ...a }));
+/**
+ * Settings page for a user list of {key, name} (a server setting): rename, remove, add, then Save.
+ * Used for the areas and, with reordering, for the contexts (places).
+ */
+function keyedForm(cfg, onSaved) {
+  const { noun, field, list, intro, tail, none, reorder } = cfg;
+  const rows = list().map((a) => ({ ...a }));
   const ul = h('ul', { class: 'menu areas-ed' });
-  const msg = h('p', { class: 'hint-txt', 'data-msg': 'areas', role: 'status',
-    text: 'Areas split your tasks and projects, for example Work and Personal. The switch at the top of the lists shows one area at a time; the Inbox and shared lists always show everything.' });
-  const addIn = h('input', { name: 'area-new', autocomplete: 'off', maxlength: 40, placeholder: 'New area', 'aria-label': 'New area' });
+  const msg = h('p', { class: 'hint-txt', 'data-msg': field, role: 'status', text: intro });
+  const addIn = h('input', { name: `${noun}-new`, autocomplete: 'off', maxlength: 40, placeholder: `New ${noun}`, 'aria-label': `New ${noun}` });
+  const move = (n, d) => { const [x] = rows.splice(n, 1); rows.splice(n + d, 0, x); paint(); };
   const paint = () => fill(ul, rows.map((a, n) => h('li', { class: 'area-row', 'data-key': a.key },
-    h('input', { name: 'area-name', autocomplete: 'off', maxlength: 40, value: a.name, 'aria-label': `Name of the area ${a.name}`, oninput: (e) => { a.name = e.target.value; } }),
-    h('button', { type: 'button', class: 'link-btn', 'data-act': 'area-remove', 'aria-label': `Remove ${a.name}`, text: 'Remove',
+    h('input', { name: `${noun}-name`, autocomplete: 'off', maxlength: 40, value: a.name, 'aria-label': `Name of the ${noun} ${a.name}`, oninput: (e) => { a.name = e.target.value; } }),
+    reorder && h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-up`, 'aria-label': `Move ${a.name} up`, text: '↑', disabled: n === 0, onclick: () => move(n, -1) }),
+    reorder && h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-down`, 'aria-label': `Move ${a.name} down`, text: '↓', disabled: n === rows.length - 1, onclick: () => move(n, 1) }),
+    h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-remove`, 'aria-label': `Remove ${a.name}`, text: 'Remove',
       onclick: () => { rows.splice(n, 1); paint(); } }))),
-  h('li', { class: 'area-row' }, addIn, h('button', { type: 'button', class: 'link-btn', 'data-act': 'area-add', text: 'Add', onclick: add })));
+  h('li', { class: 'area-row' }, addIn, h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-add`, text: 'Add', onclick: add })));
   function add() {
     const name = addIn.value.replace(/\s+/g, ' ').trim();
     if (!name) { addIn.focus(); return; }
     rows.push({ key: areaKey(name, rows.map((r) => r.key)), name });
     addIn.value = '';
     paint();
-    ul.querySelector('[name=area-new]').focus();
+    ul.querySelector(`[name=${noun}-new]`).focus();
   }
   addIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
-  const form = h('form', { class: 'email-form', 'data-form': 'areas' }, ul,
+  const form = h('form', { class: 'email-form', 'data-form': field }, ul,
     h('button', { type: 'submit', class: 'btn primary', text: 'Save' }), msg,
-    h('p', { class: 'hint-txt', text: 'Removing an area leaves its tasks and projects as they are: they show under All only. Saved for your account, on all devices.' }));
+    h('p', { class: 'hint-txt', text: tail }));
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (addIn.value.trim()) add();
     const out = rows.map((a) => ({ key: a.key, name: a.name.replace(/\s+/g, ' ').trim() }));
-    if (out.some((a) => !a.name)) { msg.textContent = 'Every area needs a name.'; return; }
-    if (new Set(out.map((a) => a.name.toLowerCase())).size < out.length) { msg.textContent = 'Two areas have the same name.'; return; }
+    if (out.some((a) => !a.name)) { msg.textContent = `Every ${noun} needs a name.`; return; }
+    if (new Set(out.map((a) => a.name.toLowerCase())).size < out.length) { msg.textContent = `Two ${noun}s have the same name.`; return; }
     try {
-      const me = await api('api/me', { method: 'PATCH', body: { areas: out } });
-      S.areas = me.areas;
-      await kvSet('areas', me.areas);
-      rows.splice(0, rows.length, ...me.areas.map((a) => ({ ...a })));
+      const me = await api('api/me', { method: 'PATCH', body: { [field]: out } });
+      S[field] = me[field];
+      await kvSet(field, me[field]);
+      rows.splice(0, rows.length, ...me[field].map((a) => ({ ...a })));
       paint();
       render();
       onSaved?.();
-      msg.textContent = me.areas.length ? `Saved: ${me.areas.map((a) => a.name).join(', ')}.` : 'Saved. No areas: the switch is hidden.';
+      msg.textContent = me[field].length ? `Saved: ${me[field].map((a) => a.name).join(', ')}.` : `Saved. ${none}`;
     } catch (err) { msg.textContent = err.message === 'offline' ? "You're offline. Try again when you're back online." : err.message; }
   });
   paint();
   return form;
 }
+
+const areasForm = (onSaved) => keyedForm({ noun: 'area', field: 'areas', list: areaList,
+  intro: 'Areas split your tasks and projects, for example Work and Personal. The switch at the top of the lists shows one area at a time; the Inbox and shared lists always show everything.',
+  tail: 'Removing an area leaves its tasks and projects as they are: they show under All only. Saved for your account, on all devices.',
+  none: 'No areas: the switch is hidden.' }, onSaved);
+const contextsForm = (onSaved) => keyedForm({ noun: 'context', field: 'contexts', list: contextList, reorder: true,
+  intro: 'Contexts are places where you can do a task, for example Office or Home. On Next, a row of chips shows one place at a time, plus the tasks that fit anywhere. Set a context on a task in the editor, in Clarify or in its menu.',
+  tail: 'Removing a context leaves its tasks as they are: they show under All only. Saved for your account, on all devices.',
+  none: 'No contexts: the chips are hidden.' }, onSaved);
 
 /** Settings form for the Focus limit (a personal setting kept on the server; 0 = no limit). */
 function focusForm() {
@@ -3006,12 +3068,14 @@ async function refreshMe() {
     S.user = { ...S.user, ...(await api('api/me')) };
     const fresh = Array.isArray(S.user.areas) && JSON.stringify(S.user.areas) !== JSON.stringify(S.areas);
     if (fresh) S.areas = S.user.areas;
+    const freshC = Array.isArray(S.user.contexts) && JSON.stringify(S.user.contexts) !== JSON.stringify(S.contexts);
+    if (freshC) S.contexts = S.user.contexts;
     const scr = { focus_on: S.user.focus_on === true, today_on: S.user.today_on === true };
     scr.style = S.user.style === 'simple' ? 'simple' : 'gtd';
     const screens = scr.focus_on !== S.focusOn || scr.today_on !== S.todayOn || scr.style !== S.style;
     if (screens) { S.focusOn = scr.focus_on; S.todayOn = scr.today_on; S.style = scr.style; }
-    await tx(['kv'], 'readwrite', (st) => { st.kv.put(S.user, 'user'); if (fresh) st.kv.put(S.areas, 'areas'); if (screens) st.kv.put(scr, 'screens'); }, true);
-    if (fresh || screens) render();
+    await tx(['kv'], 'readwrite', (st) => { st.kv.put(S.user, 'user'); if (fresh) st.kv.put(S.areas, 'areas'); if (freshC) st.kv.put(S.contexts, 'contexts'); if (screens) st.kv.put(scr, 'screens'); }, true);
+    if (fresh || freshC || screens) render();
   } catch { /* offline or logged out: keep what we have */ }
 }
 
@@ -3691,7 +3755,7 @@ new IntersectionObserver(([e]) => {
 const openTrash = initTrash({ h, fill, S, openSub, back: closeSub, commit, toast });
 const openSearch = initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchList });
 const proj = initProjects({ h, icon, S, kids: () => KIDS, taskItem, parentOf, stateOf, byPosition, itemRow, commit, toast, clip, plural,
-  focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, areaList, areaName,
+  focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, inContext, areaList, areaName,
   startRowDrag, uuid, nextTs, scopeArea, isOwnList, dueFirst, ensureTasks: () => clarify.ensureTasks(), openProject: (id) => switchList(PROJECT_PREFIX + id, 1) });
 /** Store a list the server returned outside sync (the Tasks list), so commits can use it at once. */
 async function putList(l) {
@@ -3701,7 +3765,7 @@ async function putList(l) {
   render();
 }
 const clarify = initClarify({ $, h, fill, S, icon, commit, toast, api, kvSet, kvGet, proj, stateOf, taskItem, parentOf, clip, plural, putList,
-  inbox, kidsMap, visibleLists, openSheet, dayYmd, dueInfo, focusItems, nextTs, uuid, colorOf, isInbox: (l) => l.id === inbox()?.id, areaList, scopeArea,
+  inbox, kidsMap, visibleLists, openSheet, dayYmd, dueInfo, focusItems, nextTs, uuid, colorOf, isInbox: (l) => l.id === inbox()?.id, areaList, scopeArea, contextList, hasContexts,
   afterClarify: (n) => { render(); if (review.afterClarify()) return; if (n) toast(clarify.inboxItems().length ? `Clarified ${plural(n, 'item', 'items')}` : `Inbox zero: ${plural(n, 'item', 'items')} clarified`); } });
 const review = initReview({ $, h, fill, S, icon, commit, toast, api, kvSet, openSheet, closeMenus, render, proj, clip, plural, uuid,
   stateOf, taskItem, parentOf, kidsMap, visibleLists, dayYmd, dueInfo, colorOf, areaName, focusItems, focusChanges, stateFields, advanceFields, nextTs,

@@ -1160,3 +1160,7 @@ p.stuckmsg { margin: 4px 4px 10px; }
 .ntab[aria-selected="true"] { background: var(--surface); color: var(--tint); box-shadow: 0 1px 3px rgb(0 0 0 / .15); }
 .lists-screen .menu { margin-bottom: 8px; }
 .lists-screen .tidy > .hint-txt, .lists-screen > .hint-txt { margin: 12px 4px 10px; }
+
+/* Contexts: the places row on Next, and the place label on a row */
+.ctx-sw { margin: -4px 0 12px; }
+.row .tag.ctx-tag { font-size: 11px; padding: 1px 7px; }

@@ -147,6 +147,10 @@ async function apply(sentKeys, res) {
       const had = await req(s.kv.get('areas'));
       if (JSON.stringify(had) !== JSON.stringify(res.areas)) { s.kv.put(res.areas, 'areas'); changed = true; }
     }
+    if (Array.isArray(res.contexts)) {
+      const had = (await req(s.kv.get('contexts'))) || [];
+      if (JSON.stringify(had) !== JSON.stringify(res.contexts)) { s.kv.put(res.contexts, 'contexts'); changed = true; }
+    }
     // The optional Focus and Today screens (user settings, both off until set); a change redraws the app.
     if (res.screens && typeof res.screens === 'object') {
       const had = await req(s.kv.get('screens'));

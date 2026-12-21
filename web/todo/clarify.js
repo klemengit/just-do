@@ -37,6 +37,7 @@ export function initClarify(ctx) {
   const dlg = () => $('#dlg-clarify');
   let st = null;  // the running pass: { mode: 'clarify' | 'wizard', ... }
   const areas = () => ctx.areaList();
+  const contexts = () => (ctx.hasContexts() ? ctx.contextList() : []);
   const areaName = (k) => areas().find((a) => a.key === k)?.name || k;
 
   // ---------- the Tasks list ----------
@@ -125,7 +126,7 @@ export function initClarify(ctx) {
     const state = (s.state === 'focus' && S.focusOn) || s.state === 'waiting' || s.state === 'waiting' || s.state === 'later' ? s.state : 'normal';
     return {
       kind: s.kind || (proj.isProject(it) ? 'newproject' : 'task'), text: s.text || it.text, state, who: s.who || it.waiting_for || '',
-      follow: it.state_date || ctx.dayYmd(7), area: area || it.area || ctx.scopeArea() || '', project, first: !!s.first || state === 'focus',
+      follow: it.state_date || ctx.dayYmd(7), area: area || it.area || ctx.scopeArea() || '', context: contexts().some((c) => c.key === it.context) ? it.context : '', project, first: !!s.first || state === 'focus',
       name: s.name || it.name || it.text.slice(0, 200), goal: s.goal || it.goal || '', next: s.next || '', focus: state === 'focus', pname: '', pgoal: '',
       list, suggested: s.kind || null, sugg: s.kind ? { ...s, project_id: project, list_id: list, area } : null, sugAt: it?.suggestion?.at ?? null,
     };
@@ -179,7 +180,7 @@ export function initClarify(ctx) {
     const stage = dlg().querySelector('.rv-stage');
     // Keep the keyboard focus on the same field or choice across the redraw.
     const fa = document.activeElement?.closest?.('.rv-stage') ? document.activeElement : null;
-    const keepFocus = fa && (fa.id ? `#${fa.id}` : ['kind', 'state', 'area', 'proj', 'list', 'first', 'pfocus']
+    const keepFocus = fa && (fa.id ? `#${fa.id}` : ['kind', 'state', 'area', 'ctx', 'proj', 'list', 'first', 'pfocus']
       .map((k) => (fa.dataset[k] != null ? `[data-${k}="${fa.dataset[k]}"]` : '')).find(Boolean));
     fill(stage,
       h('h1', { class: 'cl-h', text: 'Clarify' }),
@@ -232,6 +233,12 @@ export function initClarify(ctx) {
       h('div', { class: 'cl-chips', role: 'group', 'aria-label': 'Area' }, areas().map((a) => chip(d.area === a.key, { 'data-area': a.key }, a.name))));
   }
 
+  function contextBlock(d) {
+    if (!contexts().length) return '';
+    return h('div', { class: 'cl-field' }, h('span', { class: 'cl-lbl', text: 'Context (optional)' }),
+      h('div', { class: 'cl-chips', role: 'group', 'aria-label': 'Context' }, contexts().map((c) => chip(d.context === c.key, { 'data-ctx': c.key }, c.name))));
+  }
+
   function stateBlock(d, n, step) {
     const full = S.focusLimit > 0 && ctx.focusItems().length >= S.focusLimit;
     return [
@@ -250,7 +257,7 @@ export function initClarify(ctx) {
     const box = h('div', { class: 'cl-detail' });
     if (d.kind === 'task') {
       box.append(h('div', { class: 'cl-q', text: '2. What exactly is it?' }), field('Task', 'cl-text', d.text, { maxlength: 10000 }),
-        ...stateBlock(d, 3).filter(Boolean), areaBlock(d));
+        ...stateBlock(d, 3).filter(Boolean), areaBlock(d), contextBlock(d));
     } else if (d.kind === 'step') {
       const ps = liveProjects();
       if (d.project !== NEW_PROJECT && !ps.some((p) => p.id === d.project)) d.project = ps[0]?.id || NEW_PROJECT;
@@ -261,7 +268,7 @@ export function initClarify(ctx) {
         isNew && field('Name of the new project', 'cl-pname', d.pname, { maxlength: 200, placeholder: 'Name' }),
         isNew && field('Goal (optional)', 'cl-pgoal', d.pgoal, { maxlength: 2000, placeholder: 'What does "done" look like?' }),
         h('div', { class: 'cl-q', text: '3. What exactly is the step?' }), field('Step', 'cl-text', d.text, { maxlength: 10000 }),
-        ...stateBlock(d, 4, true).filter(Boolean));
+        ...stateBlock(d, 4, true).filter(Boolean), contextBlock(d));
       if (d.project && !isNew && (d.state === 'normal' || d.state === 'focus')) {
         box.append(h('div', { class: 'cl-chips' }, chip(d.first, { 'data-first': '1' }, "Make it the project's next action")),
           h('p', { class: 'hint-txt cl-hint', text: d.first ? 'It goes first in the project.' : 'It goes at the end of the project’s steps.' }));
@@ -336,7 +343,7 @@ export function initClarify(ctx) {
       return { changes: [{ entity: 'item', id: it.id, fields: { list_id: T, kind: 'reference', area: d.area || null, ...stateFields({ state: 'normal' }) } }], msg: 'To Reference' };
     }
     if (d.kind === 'task') {
-      const fields = { list_id: T, text, area: d.area || null, ...stateFields(d), ...(it.kind === 'reference' ? { kind: 'task' } : {}) };
+      const fields = { list_id: T, text, area: d.area || null, context: d.context || null, ...stateFields(d), ...(it.kind === 'reference' ? { kind: 'task' } : {}) };
       return { changes: [{ entity: 'item', id: it.id, fields }, ...move(T), ...(d.state === 'focus' ? [{ entity: 'focus', id: it.id, fields: { on: true } }] : [])],
         msg: `Task, ${STATE_SAID[d.state]}${d.area ? ` · ${areaName(d.area)}` : ''}` };
     }
@@ -364,7 +371,7 @@ export function initClarify(ctx) {
         const at = sts.findIndex((k) => !k.done);
         if (at >= 0) position = at > 0 ? (sts[at - 1].position + sts[at].position) / 2 : sts[at].position - 1000;
       }
-      const fields = { list_id: p.list_id, parent_id: p.id, text, position, ...stateFields(d), ...(it.kind === 'reference' ? { kind: 'task' } : {}) };
+      const fields = { list_id: p.list_id, parent_id: p.id, text, position, context: d.context || null, ...stateFields(d), ...(it.kind === 'reference' ? { kind: 'task' } : {}) };
       const changes = [{ entity: 'item', id: it.id, fields }];
       if (d.state === 'focus' && !S.focus.has(p.id)) changes.push({ entity: 'focus', id: p.id, fields: { on: true } });
       return { changes, msg: `Step of "${clip(proj.name(p), 30)}", ${STATE_SAID[d.state]}${first ? ', first' : ''}` };
@@ -617,6 +624,7 @@ export function initClarify(ctx) {
     readFields();
     d.touched = true;  // a suggestion arriving now does not overwrite the user's choice
     if (ds.kind) d.kind = ds.kind;
+    else if (ds.ctx) d.context = d.context === ds.ctx ? '' : ds.ctx;
     else if (ds.area) d.area = d.area === ds.area ? '' : ds.area;
     else if (ds.state) { d.state = ds.state; if (ds.state === 'focus') d.first = true; }
     else if (ds.proj) { d.project = ds.proj; if (ds.proj === NEW_PROJECT) st.focusNew = true; }

@@ -9,7 +9,7 @@ export const PROJECTS_ID = 'projects';
 export const PROJECT_PREFIX = 'project:';
 
 export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, byPosition, itemRow, commit, toast, clip, plural,
-  focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, areaList, areaName,
+  focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, inContext, areaList, areaName,
   startRowDrag, ensureTasks, uuid, nextTs, openProject, scopeArea, isOwnList, dueFirst }) {
   const steps = (p) => kids().get(p.id) || [];
   const toDo = (k) => !k.done && stateOf(k) === 'normal';
@@ -46,7 +46,7 @@ export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, by
   // The screens show the area picked in the sidebar switch (scoped); the counts behind Focus and the review do not.
   function buildNext(frag) {
     const t = nextParts();
-    const due = scoped(t.due), proj = scoped(t.proj), single = scoped(t.single);
+    const due = inContext(scoped(t.due)), proj = inContext(scoped(t.proj)), single = inContext(scoped(t.single));
     if (!due.length && !proj.length && !single.length) {
       frag.append(empty('No next actions', 'Clarify the Inbox: every task you can do now shows here, and the next step of each project. Waiting and Someday are the other two tabs.'));
       return;
