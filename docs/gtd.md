@@ -15,7 +15,7 @@ stores single tasks and projects. The app never shows it by name. Where a
 target is needed it says "Single task" or "Not in a project".
 
 Own work flows like this: capture in the Inbox, decide in Clarify, work from
-Today and Next, check it in the weekly review.
+Next (and Today, if you switched it on), check it in the weekly review.
 
 ## States
 
@@ -29,6 +29,14 @@ Today and Next, check it in the weekly review.
 States are shared with list members.
 
 ## Focus
+
+Focus and Today are optional. Each is a per-user setting in Settings, Lists
+(`focus_on` and `today_on`, both off until the user sets them, also for
+existing users). Off, the app hides the screen, the `f` key, Focus in the menus
+and the editor, the stars on rows and project cards, the Focus step of the
+weekly review and Focus in Clarify. Stored Focus flags are kept: turning
+Focus on brings them back. The server and MCP accept the `focus` field either
+way.
 
 Focus is a personal flag, separate from the state. Each user has their own
 Focus set. In a shared list, one member's Focus does not show for the others.
@@ -49,7 +57,8 @@ menu and the editor offer the same. The MCP `update` tool takes `state`,
 ## Screens
 
 Sidebar on a laptop. On a phone: bottom bar with Inbox, Today, Next, Projects
-and Lists, plus one pinned list as a sixth slot.
+and Lists, plus one pinned list as a sixth slot. Today and Focus show only when
+switched on (see Focus); without Today the bar is Inbox, Next, Projects, Lists.
 
 | Screen | Shows |
 |---|---|
@@ -59,6 +68,13 @@ and Lists, plus one pinned list as a sixth slot.
 | Next | Tabs **Next** (every To do single task and the next actions of each project), **Waiting** (with who and follow-up date) and **Someday** (tasks, steps and whole projects). Computed, not lists. |
 | Projects | One card per project: name, goal, next action, progress. |
 | Lists | The lists you keep or share, Reference (while there are notes), "New list", Search, Weekly review, Calendar, Trash, Settings. |
+
+Without Today, tasks due today or late come first in Next, in a "Due" group
+sorted by due date, from all task lists except the Inbox; every row shows its
+due date. A Waiting follow-up that is due shows in red in the Waiting tab,
+which sorts by follow-up date. A Later task with a date turns into To do with
+a due date, so it shows in Next the same way. A saved screen or a link that
+points at a switched-off Today or Focus opens Next.
 
 Old links (`?list=waiting`, `#someday`, a saved last screen) open the matching
 Next tab. "Next" shows single tasks of the Tasks list and the next actions of
@@ -186,7 +202,7 @@ finish time is the user setting `lists_wizard_at`.
 - Item fields for this: `state`, `waiting_for`, `state_date`, `parent_id`,
   `kind` (`task`, `project`, `reference`), `name`, `goal`, `parallel`, `area`,
   `suggestion`.
-- User settings: `focus_limit`, `review_day`, `review_time`, `last_review_at`,
+- User settings: `focus_on`, `today_on`, `focus_limit`, `review_day`, `review_time`, `last_review_at`,
   `review_snoozed_until`, `areas`, `lists_wizard_at`.
 
 ## On a phone
