@@ -147,6 +147,11 @@ async function apply(sentKeys, res) {
       const had = await req(s.kv.get('areas'));
       if (JSON.stringify(had) !== JSON.stringify(res.areas)) { s.kv.put(res.areas, 'areas'); changed = true; }
     }
+    // The optional Focus and Today screens (user settings, both off until set); a change redraws the app.
+    if (res.screens && typeof res.screens === 'object') {
+      const had = await req(s.kv.get('screens'));
+      if (JSON.stringify(had) !== JSON.stringify(res.screens)) { s.kv.put(res.screens, 'screens'); changed = true; }
+    }
     if ('lists_wizard_at' in res && !(await req(s.kv.get('wizard_dirty')))) s.kv.put(res.lists_wizard_at ?? null, 'lists_wizard_at');
     if (res.cursor != null) s.kv.put(res.cursor, 'cursor');
   });

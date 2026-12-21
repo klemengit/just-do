@@ -21,10 +21,12 @@ const STATES = [['focus', '★ Focus'], ['normal', 'To do'], ['waiting', 'Waitin
 const STATE_HINT = {
   focus: 'Do it this week: it shows at the top of Focus and Today.',
   normal: 'A normal task: it shows in Next actions.',
-  waiting: 'Someone else does it: it shows in Waiting and comes back to Today on the follow-up date.',
+  waiting: 'Someone else does it: it shows in Waiting and comes back to Today on the follow-up date.',  // without Today: "... and shows first in Next" (stateHint)
   later: 'Not now: out of sight until the weekly review.',
 };
 // Values of fields an old record may lack, for Undo (the server refuses null for these).
+/** The hint under the state chips, worded for the screens the user has switched on. */
+const stateHint = (k, S) => (k === 'waiting' && !S.todayOn ? 'Someone else does it: it shows in Waiting, and first in Next on the follow-up date.' : STATE_HINT[k]);
 const UNDO_DEFAULT = { kind: 'task', state: 'normal', done: false, deleted: false, parallel: false };
 /** The project chip "+ New project…" in "Part of a project": the item becomes the first step of a project made on Done. */
 const NEW_PROJECT = '__new';
@@ -120,7 +122,7 @@ export function initClarify(ctx) {
     const list = targetLists().some((l) => l.id === s.list_id) ? s.list_id : null;
     if ((s.kind === 'step' && !project) || (s.kind === 'list' && !list)) s = {};
     const area = areas().some((a) => a.key === s.area) ? s.area : '';
-    const state = s.state === 'focus' || s.state === 'waiting' || s.state === 'later' ? s.state : 'normal';
+    const state = (s.state === 'focus' && S.focusOn) || s.state === 'waiting' || s.state === 'waiting' || s.state === 'later' ? s.state : 'normal';
     return {
       kind: s.kind || (proj.isProject(it) ? 'newproject' : 'task'), text: s.text || it.text, state, who: s.who || it.waiting_for || '',
       follow: it.state_date || ctx.dayYmd(7), area: area || it.area || ctx.scopeArea() || '', project, first: !!s.first || state === 'focus',
@@ -234,13 +236,13 @@ export function initClarify(ctx) {
     const full = S.focusLimit > 0 && ctx.focusItems().length >= S.focusLimit;
     return [
       h('div', { class: 'cl-q', text: `${n}. State` }),
-      h('div', { class: 'cl-chips', role: 'group', 'aria-label': 'State' }, STATES.map(([k, t]) =>
+      h('div', { class: 'cl-chips', role: 'group', 'aria-label': 'State' }, STATES.filter(([k]) => k !== 'focus' || S.focusOn).map(([k, t]) =>
         chip(d.state === k, { 'data-state': k }, t, k === 'focus' && full && d.state !== 'focus' ? { disabled: true, title: 'Focus is full' } : {}))),
       d.state === 'waiting' && h('div', { class: 'cl-pair' },
         field('Waiting for whom?', 'cl-who', d.who, { placeholder: 'Name', maxlength: 200 }),
         field('Follow up on', 'cl-follow', d.follow, { type: 'date' })),
-      h('p', { class: 'hint-txt cl-hint', text: full && d.state !== 'focus' ? `${STATE_HINT[d.state]} Focus is full (${S.focusLimit} of ${S.focusLimit}).`
-        : step && d.state === 'normal' ? STEP_HINT : STATE_HINT[d.state] }),
+      h('p', { class: 'hint-txt cl-hint', text: full && d.state !== 'focus' ? `${stateHint(d.state, S)} Focus is full (${S.focusLimit} of ${S.focusLimit}).`
+        : step && d.state === 'normal' ? STEP_HINT : stateHint(d.state, S) }),
     ];
   }
 
@@ -271,7 +273,7 @@ export function initClarify(ctx) {
         field('Goal: what does "done" look like?', 'cl-goal', d.goal, { maxlength: 2000 }),
         h('div', { class: 'cl-q', text: '3. What is the very next step?' }),
         field(hasSteps ? 'Next action (optional: the project has steps)' : 'Next action (a project always has one)', 'cl-next', d.next, { maxlength: 10000 }),
-        h('div', { class: 'cl-chips' }, chip(d.focus, { 'data-pfocus': '1' }, '★ Put the next action in Focus')),
+        S.focusOn && h('div', { class: 'cl-chips' }, chip(d.focus, { 'data-pfocus': '1' }, '★ Put the next action in Focus')),
         areaBlock(d));
     } else if (d.kind === 'list') {
       const ls = targetLists();

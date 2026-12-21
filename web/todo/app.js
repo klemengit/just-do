@@ -31,7 +31,7 @@ const S = {
   pending: new Set(), pendingCount: 0,
   inboxId: null, tasksId: null, listsWizardAt: null, areas: null, serverStores: [], storeSet: DEFAULT_STORES, colors: {}, current: null,
   chip: null, pend: { due: null, remind: null, repeat: null }, auto: null, dropped: new Set(), match: null, remindOpen: false, sheetNew: false, doneOpen: false, shareText: null,
-  fresh: new Set(), storeCache: null, focus: new Set(), focusLimit: 5, laterOpen: false,
+  fresh: new Set(), storeCache: null, focus: new Set(), focusLimit: 5, focusOn: false, todayOn: false, laterOpen: false,
   sync: { running: false, last: 0, error: '' },
 };
 
@@ -82,12 +82,12 @@ function toast(text, action, ms = 4000) {
 async function loadState() {
   const r = await tx(['kv', 'lists', 'items', 'outbox', 'focus'], 'readonly', async (s) => {
     const g = (k) => req(s.kv.get(k));
-    const [token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, lists, items, outbox, focus] = await Promise.all([
+    const [token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, screens, lists, items, outbox, focus] = await Promise.all([
       g('token'), g('user'), g('stores'), g('storeset'), g('current'), g('colors'), g('last_sync'), g('inbox_id'), g('snooze_min'), g('focus_limit'), g('review'), g('review_dirty'),
-      g('tasks_id'), g('lists_wizard_at'), g('areas'),
+      g('tasks_id'), g('lists_wizard_at'), g('areas'), g('screens'),
       req(s.lists.getAll()), req(s.items.getAll()), req(s.outbox.getAll()), req(s.focus.getAll()),
     ]);
-    return { token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, lists, items, outbox, focus };
+    return { token, user, stores, storeSet, current, colors, last, inboxId, snooze, limit, review, reviewDirty, tasksId, wizardAt, areas, screens, lists, items, outbox, focus };
   });
   S.token = r.token || null;
   S.user = r.user || null;
@@ -98,6 +98,10 @@ async function loadState() {
   S.tasksId = r.tasksId || null;
   S.listsWizardAt = r.wizardAt ?? null;
   S.areas = Array.isArray(r.areas) ? r.areas : null;
+  // Optional screens: off until the user turns them on. The sync keeps kv 'screens'; before the first sync the login's user has them.
+  const scr = r.screens || r.user || {};
+  S.focusOn = scr.focus_on === true;
+  S.todayOn = scr.today_on === true;
   S.snoozeMin = SNOOZE_CHOICES.some(([m]) => m === r.snooze) ? r.snooze : 60;
   if (S.current == null) S.current = r.current || null;
   if (r.last) S.sync.last = r.last;
@@ -149,8 +153,9 @@ const firstShopping = () => visibleLists().find((l) => l.kind === 'shopping') ||
  */
 const TODAY_ID = 'today';
 const TODAY = { id: TODAY_ID, name: 'Today', kind: 'tasks', virtual: true, color: 0, members: [], deleted: false, position: -Infinity };
-const showToday = () => PREFS.today !== false;
-const showFocus = () => PREFS.focus !== false;
+/** Today and Focus are optional screens, a per-user server setting (off by default). */
+const showToday = () => S.todayOn;
+const showFocus = () => S.focusOn;
 /** Focus is a view too, and so are Waiting and Someday (the tabs of Next): the tasks of all lists in Focus / in that state. */
 const FOCUS_ID = 'focus';
 const WAITING_ID = 'waiting';
@@ -268,10 +273,10 @@ const fixedLists = () => {
   return ls.sort((a, b) => rank(a) - rank(b));
 };
 /** Tasks of the Today view: Focus first, then open Normal tasks due today or earlier, then Waiting tasks whose follow-up date has come. */
-function todayParts() {
+function todayParts(withFocus = true) {
   const ids = new Set(visibleLists().filter((l) => l.kind === 'tasks').map((l) => l.id));
   const today = ymd(new Date());
-  const focus = focusItems().filter((i) => ids.has(i.list_id));
+  const focus = withFocus ? focusItems().filter((i) => ids.has(i.list_id)) : [];
   const seen = new Set(focus.map((i) => i.id));
   const rest0 = [...S.items.values()].filter((i) => !seen.has(i.id) && !i.deleted && !i.done && ids.has(i.list_id) && stateOf(i) !== 'later' && !hiddenByParent(i)
     && ((i.due && i.due.slice(0, 10) <= today) || (stateOf(i) === 'waiting' && i.state_date && i.state_date <= today)))
@@ -281,10 +286,14 @@ function todayParts() {
   const rest = rest0.filter((i) => !steps.has(i.id));
   return { focus, rest };
 }
+/** Without the Today screen: open To do tasks due today or late, for the top of Next (by due date; not the Inbox, not projects). */
+const dueFirst = () => (showToday() ? [] : todayParts(false).rest.filter((i) => stateOf(i) === 'normal' && i.kind !== 'project' && i.list_id !== inbox()?.id));
 const todayItems = () => { const t = todayParts(); return [...t.focus, ...t.rest]; };
 function currentList() {
   if (S.current === TODAY_ID && showToday()) return TODAY;
   if (S.current === FOCUS_ID && showFocus()) return FOCUS;
+  // A saved screen or a link that points at a screen the user has switched off opens Next.
+  if ((S.current === TODAY_ID || S.current === FOCUS_ID) && showNext()) return NEXT;
   if (S.current === WAITING_ID) return WAITING;
   if ((S.current === NEXT_ID || (S.current && S.current === S.tasksId)) && showNext()) return NEXT;
   if (S.current === PROJECTS_ID && showProjects()) return PROJECTS;
@@ -855,10 +864,13 @@ function itemRow(i, l, group = '', showList = false, o = {}) {
   const inView = !!(o.next || o.crumb || l.virtual || showList);
   if (kids && inView) meta.push(h('span', { class: 'prog-n', text: `${doneKids}/${kids.length}` }));
   if (showList && l.id !== S.tasksId) meta.push(h('span', { class: 'rlist', text: l.name }));
-  if (l.kind === 'tasks' && !i.done && (S.focus.has(i.id) || o.projFocus) && stateOf(i) === 'normal') meta.push(h('span', { class: 'focusmark', 'data-focus': '1', title: 'In your Focus', 'aria-label': 'In your Focus', text: '★' }));
+  if (showFocus() && l.kind === 'tasks' && !i.done && (S.focus.has(i.id) || o.projFocus) && stateOf(i) === 'normal') meta.push(h('span', { class: 'focusmark', 'data-focus': '1', title: 'In your Focus', 'aria-label': 'In your Focus', text: '★' }));
   if (l.kind === 'tasks' && !i.done && stateOf(i) === 'waiting') {
     meta.push(h('span', { class: 'statelbl waiting', 'data-state': 'waiting', text: i.waiting_for ? `Waiting: ${i.waiting_for}` : 'Waiting' }));
-    if (i.state_date) meta.push(h('span', { class: 'statedate', text: `follow up ${dueInfo(i.state_date)[0]}` }));
+    if (i.state_date) {
+      const [t, c] = dueInfo(i.state_date);
+      meta.push(h('span', { class: `statedate${!showToday() && c !== 'due' ? ` ${c}` : ''}`, text: `follow up ${t}` }));  // a follow-up that is due stands out where there is no Today
+    }
   }
   if (l.kind === 'tasks' && !i.done && stateOf(i) === 'later') {
     meta.push(h('span', { class: 'statelbl later', 'data-state': 'later', text: i.state_date ? `Later: ${dueInfo(i.state_date)[0]}` : 'Someday' }));
@@ -1387,6 +1399,7 @@ function focusFullSheet(item, cur) {
 }
 
 async function toggleFocus(id) {
+  if (!showFocus()) return;
   const i = S.items.get(id);
   if (!i || i.done || !taskItem(i)) return;
   if (S.focus.has(id)) {
@@ -1453,7 +1466,7 @@ function openTaskMenu(id, x, y, opts = {}) {
   ] }] : [];
   const open = tasks && !allDone;
   const states = open ? [
-    !multi && { label: S.focus.has(id) ? 'Unfocus' : 'Focus', hint: 'f', key: 'f', run: () => toggleFocus(id) },
+    showFocus() && !multi && { label: S.focus.has(id) ? 'Unfocus' : 'Focus', hint: 'f', key: 'f', run: () => toggleFocus(id) },
     { label: 'Waiting…', hint: 'w', key: 'w', run: () => waitingSheet(items) },
     { label: 'Later', hint: 'L', items: laterEntries(items) },
     items.some((it) => stateOf(it) !== 'normal') && { label: 'Back to normal', run: () => setNormal(items) },
@@ -1519,10 +1532,10 @@ function openListMenu(listId, x, y, opts = {}) {
   const colours = { label: 'Colour', items: Array.from({ length: NCOLORS }, (_, c) => ({ label: `Colour ${c + 1}`, dot: c, checked: colorOf(l) === c,
     run: () => (l.virtual ? setPref('todayColor', c) : commit([{ entity: 'list', id: l.id, fields: { color: c } }])) })) };
   const items = [FOCUS_ID, NEXT_ID, PROJECTS_ID, REFERENCE_ID].includes(l.id) ? [{ label: 'Open', run: () => switchList(l.id) },
-    { label: `Hide ${l.name}`, run: () => setPref(l.id, false) }] : l.virtual ? [
+    { label: `Hide ${l.name}`, run: () => (l.id === FOCUS_ID ? setScreen('focus_on', false) : setPref(l.id, false)) }] : l.virtual ? [
     { label: 'Open', run: () => switchList(l.id) },
     colours,
-    { label: 'Hide Today', run: () => setPref('today', false) },
+    { label: 'Hide Today', run: () => setScreen('today_on', false) },
     { sep: true },
     { label: 'Manage…', run: () => openManageToday() },
   ] : [
@@ -1564,6 +1577,7 @@ function selValidate(l = currentList()) {
   $('#app').classList.toggle('sel-mode', on);
   $('.dock').classList.toggle('selecting', on);
   $('#selbar').hidden = !on;
+  $('#selbar [data-sel=focus]').hidden = !showFocus();
   if (on) {
     $('#sel-n').textContent = `${S.sel.size} selected`;
     const items = selItems();
@@ -2114,7 +2128,7 @@ function openItemSheet(i, isNew, opts = {}) {
         !shop && chip('state', st.state === 'waiting' ? '⏳' : st.state === 'later' ? '💤' : '○', stateLabel(), st.state !== 'normal',
           () => { st.state = 'normal'; st.wfor = null; st.sdate = null; paintChips(); }),
         hasArea() && chip('area', '◐', areaName(st.area) || st.area || 'Area', !!st.area, () => { st.area = null; paintChips(); }),
-        !shop && !isNew && !i.done && st.state === 'normal' && h('span', { class: 'sc', 'data-set': String(S.focus.has(i.id)), 'data-key': SHEET_KEYS.focus },
+        showFocus() && !shop && !isNew && !i.done && st.state === 'normal' && h('span', { class: 'sc', 'data-set': String(S.focus.has(i.id)), 'data-key': SHEET_KEYS.focus },
           h('button', { type: 'button', class: 'sc-main', 'data-chip': 'focus', 'aria-pressed': String(S.focus.has(i.id)), onclick: () => toggleFocus(i.id) },
             '★', h('span', { class: 'sc-label', text: 'Focus' }))),
         shop && chip('store', '🏪', storeLabel() || 'Store', !!storeLabel(), () => { st.stores = []; st.other = ''; paintChips(); }),
@@ -2462,7 +2476,7 @@ function openItemSheet(i, isNew, opts = {}) {
 // Per-device settings (not synced).
 // `tabList` is the one list pinned into the phone bottom bar. Older saves may still hold strip, pills, waiting,
 // someday and swipe 'lists': they are ignored (the strip, the pills and list swiping are gone).
-const PREF_DEFAULTS = { area: '', swipe: 'menu', tabList: '', today: true, focus: true, next: true, projects: true, reference: true, undoTick: true, tickRight: false, bottomList: false, fixedOrder: ['today', 'inbox', 'focus', 'next', 'projects'] };
+const PREF_DEFAULTS = { area: '', swipe: 'menu', tabList: '', next: true, projects: true, reference: true, undoTick: true, tickRight: false, bottomList: false, fixedOrder: ['today', 'inbox', 'focus', 'next', 'projects'] };
 const PREFS = { ...PREF_DEFAULTS };
 try { Object.assign(PREFS, JSON.parse(localStorage.getItem('todo-prefs') || '{}')); } catch { /* use defaults */ }
 if (PREFS.swipe !== 'tick') PREFS.swipe = 'menu';
@@ -2728,6 +2742,35 @@ const prefSeg = (key, label, opts, again) => h('div', { class: 'set' }, h('h3', 
         again?.();
       } }))));
 
+/**
+ * Focus and Today are optional screens: per-user server settings, off until the user turns them on. Saved on the
+ * server (PATCH /api/me), kept in kv 'screens' for the next start, and read by the other devices with their next sync.
+ */
+async function setScreen(key, on) {
+  try {
+    const me = await api('api/me', { method: 'PATCH', body: { [key]: on } });
+    S.focusOn = me.focus_on === true;
+    S.todayOn = me.today_on === true;
+    S.user = { ...S.user, focus_on: S.focusOn, today_on: S.todayOn };
+    await kvSet('screens', { focus_on: S.focusOn, today_on: S.todayOn });
+    render();
+    return true;
+  } catch (err) {
+    toast(err.message === 'offline' ? "You're offline. Try again when you're back online." : err.message);
+    return false;
+  }
+}
+const screenSeg = (key, label, help, again) => h('div', { class: 'set' }, h('h3', { text: label }),
+  h('div', { class: 'seg', role: 'group', 'aria-label': label, 'data-screen-set': key },
+    [[true, 'On'], [false, 'Off']].map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), 'aria-pressed': String((key === 'focus_on' ? S.focusOn : S.todayOn) === v), text: t,
+      onclick: async (e) => {
+        const seg = e.currentTarget.parentElement;
+        if (!(await setScreen(key, v))) return;
+        for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.v === String(v)));
+        again?.();
+      } }))),
+  help && h('p', { class: 'hint-txt', text: help }));
+
 /** Choices for the Snooze button on reminder notifications, in minutes. The service worker reads the pick from kv 'snooze_min'. */
 const SNOOZE_CHOICES = [[15, '15 min'], [30, '30 min'], [60, '1 h'], [180, '3 h']];
 const snoozeSeg = () => h('div', { class: 'set' }, h('h3', { text: 'Snooze button on reminders' }),
@@ -2741,7 +2784,7 @@ const snoozeSeg = () => h('div', { class: 'set' }, h('h3', { text: 'Snooze butto
 
 /** Summary texts for the main Settings list. */
 const settingsSummary = {
-  lists: () => [PREFS.today && 'Today', PREFS.focus && 'Focus', PREFS.next && 'Next', PREFS.projects && 'Projects'].filter(Boolean).join(' · ') || 'Plain',
+  lists: () => [S.todayOn && 'Today', S.focusOn && 'Focus', PREFS.next && 'Next', PREFS.projects && 'Projects'].filter(Boolean).join(' · ') || 'Plain',
   items: () => [PREFS.undoTick && 'Undo', PREFS.swipe === 'tick' ? 'Swipe ticks and deletes' : 'Swipe ticks, quick menu'].filter(Boolean).join(' · '),
   onehand: () => [PREFS.tickRight && 'Circle right', PREFS.bottomList && 'Tasks low'].filter(Boolean).join(' · ') || 'Off',
   reminders: () => S.user?.email || 'No email',
@@ -2759,12 +2802,12 @@ function openSettings(start) {
   const PAGES = {
     lists: { title: 'Lists', icon: 'menu', body: () => h('div', null,
       h('div', { class: 'tgroup' },
-        seg('today', 'Show Today', onOff),
-        seg('focus', 'Show Focus', onOff),
+        screenSeg('today_on', 'Today', 'A Today screen with focus picks and what is due'),
+        screenSeg('focus_on', 'Focus', S.focusLimit > 0 ? `Pick up to ${S.focusLimit} tasks to focus on` : 'Pick tasks to focus on'),
         seg('next', 'Show Next', onOff),
         seg('projects', 'Show Projects', onOff),
         seg('reference', 'Show Reference', onOff)),
-      h('p', { class: 'hint-txt', text: 'Saved on this device only.' }),
+      h('p', { class: 'hint-txt', text: 'Today and Focus are saved with your account; the other screens on this device only.' }),
       h('button', { type: 'button', class: 'btn', 'data-act': 'lists-wizard', text: 'Sort lists into projects and areas',
         onclick: () => { closeMenus(); clarify.openWizard(); } }),
       h('p', { class: 'hint-txt', text: 'The one-time pass over your lists: make each a project, give its items an area, turn a Someday list into Someday tasks, or keep it as a shared list.' })) },
@@ -2794,7 +2837,7 @@ function openSettings(start) {
     h('h2', { text: 'Settings' }),
     h('div', { class: 'me' }, h('span', { class: 'avatar', text: initials(S.user) }),
       h('div', null, h('b', { text: S.user?.display_name || S.user?.username || '' }), h('small', { text: S.user?.username || '' }))),
-    h('ul', { class: 'menu set-list' }, Object.entries(PAGES).map(([key, pg]) =>
+    h('ul', { class: 'menu set-list' }, Object.entries(PAGES).filter(([key]) => key !== 'focus' || S.focusOn).map(([key, pg]) =>
       h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-page': key, onclick: () => go(key) },
         icon(pg.icon), h('span', { class: 'name', text: pg.title }),
         h('span', { class: 'sum', 'data-sum': key, text: settingsSummary[key]?.() ?? '' }), icon('right', 'go'))))),
@@ -2941,8 +2984,11 @@ async function refreshMe() {
     S.user = { ...S.user, ...(await api('api/me')) };
     const fresh = Array.isArray(S.user.areas) && JSON.stringify(S.user.areas) !== JSON.stringify(S.areas);
     if (fresh) S.areas = S.user.areas;
-    await tx(['kv'], 'readwrite', (st) => { st.kv.put(S.user, 'user'); if (fresh) st.kv.put(S.areas, 'areas'); }, true);
-    if (fresh) render();
+    const scr = { focus_on: S.user.focus_on === true, today_on: S.user.today_on === true };
+    const screens = scr.focus_on !== S.focusOn || scr.today_on !== S.todayOn;
+    if (screens) { S.focusOn = scr.focus_on; S.todayOn = scr.today_on; }
+    await tx(['kv'], 'readwrite', (st) => { st.kv.put(S.user, 'user'); if (fresh) st.kv.put(S.areas, 'areas'); if (screens) st.kv.put(scr, 'screens'); }, true);
+    if (fresh || screens) render();
   } catch { /* offline or logged out: keep what we have */ }
 }
 
@@ -3019,7 +3065,7 @@ function openManageToday() {
       h('button', { type: 'button', class: 'mg-back', onclick: closeSub, 'aria-label': 'Back to menu', text: '‹' }),
       h('h2', { text: 'Today' })),
     swatches(TODAY, (c) => { setPref('todayColor', c); openManageToday(); }),
-    prefSeg('today', 'Show Today', [[true, 'On'], [false, 'Off']], openManageToday))));
+    screenSeg('today_on', 'Today', null, openManageToday))));
 }
 
 /** Manage Focus, Next, Projects or Reference: show or hide the view. (A hidden view comes back in Settings, Lists.) */
@@ -3028,7 +3074,8 @@ function openManageFixed(l) {
     h('div', { class: 'mg-head' },
       h('button', { type: 'button', class: 'mg-back', onclick: closeSub, 'aria-label': 'Back to menu', text: '‹' }),
       h('h2', { text: l.name })),
-    prefSeg(l.id, `Show ${l.name}`, [[true, 'On'], [false, 'Off']], () => openManageFixed(l)))));
+    l.id === FOCUS_ID ? screenSeg('focus_on', 'Focus', null, () => openManageFixed(l))
+      : prefSeg(l.id, `Show ${l.name}`, [[true, 'On'], [false, 'Off']], () => openManageFixed(l)))));
 }
 
 /** Manage one list: colour, rename, share, delete. */
@@ -3622,7 +3669,7 @@ const openTrash = initTrash({ h, fill, S, openSub, back: closeSub, commit, toast
 const openSearch = initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchList });
 const proj = initProjects({ h, icon, S, kids: () => KIDS, taskItem, parentOf, stateOf, byPosition, itemRow, commit, toast, clip, plural,
   focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, areaList, areaName,
-  startRowDrag, uuid, nextTs, scopeArea, isOwnList, ensureTasks: () => clarify.ensureTasks(), openProject: (id) => switchList(PROJECT_PREFIX + id, 1) });
+  startRowDrag, uuid, nextTs, scopeArea, isOwnList, dueFirst, ensureTasks: () => clarify.ensureTasks(), openProject: (id) => switchList(PROJECT_PREFIX + id, 1) });
 /** Store a list the server returned outside sync (the Tasks list), so commits can use it at once. */
 async function putList(l) {
   const rec = { ...(S.lists.get(l.id) || {}), ...l };

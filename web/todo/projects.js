@@ -10,7 +10,7 @@ export const PROJECT_PREFIX = 'project:';
 
 export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, byPosition, itemRow, commit, toast, clip, plural,
   focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, areaList, areaName,
-  startRowDrag, ensureTasks, uuid, nextTs, openProject, scopeArea, isOwnList }) {
+  startRowDrag, ensureTasks, uuid, nextTs, openProject, scopeArea, isOwnList, dueFirst }) {
   const steps = (p) => kids().get(p.id) || [];
   const toDo = (k) => !k.done && stateOf(k) === 'normal';
   /** A project: a top-level item of kind "project" (or an older task that has subtasks) in the user's own work lists
@@ -31,9 +31,12 @@ export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, by
     // Single tasks come from the private Tasks list only: the Inbox is not clarified yet, and other lists are shared.
     const single = [...S.items.values()].filter((i) => i.list_id === S.tasksId && taskItem(i) && toDo(i) && !parentOf(i) && !isProject(i) && i.kind !== 'reference')
       .sort(byPosition);
-    return { proj, single };
+    // Without the Today screen, tasks due today or late come first, by due date (dueFirst is empty while Today is on).
+    const due = dueFirst();
+    const ids = new Set(due.map((i) => i.id));
+    return { due, proj: proj.filter((i) => !ids.has(i.id)), single: single.filter((i) => !ids.has(i.id)) };
   }
-  const nextItems = () => { const t = nextParts(); return [...t.proj, ...t.single]; };
+  const nextItems = () => { const t = nextParts(); return [...t.due, ...t.proj, ...t.single]; };
 
   const list = (i) => S.lists.get(i.list_id);
   const empty = (title, text) => h('div', { class: 'empty' }, icon('sun'), h('h2', { text: title }), h('p', { text }));
@@ -43,10 +46,14 @@ export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, by
   // The screens show the area picked in the sidebar switch (scoped); the counts behind Focus and the review do not.
   function buildNext(frag) {
     const t = nextParts();
-    const proj = scoped(t.proj), single = scoped(t.single);
-    if (!proj.length && !single.length) {
+    const due = scoped(t.due), proj = scoped(t.proj), single = scoped(t.single);
+    if (!due.length && !proj.length && !single.length) {
       frag.append(empty('No next actions', 'Clarify the Inbox: every task you can do now shows here, and the next step of each project. Waiting and Someday are the other two tabs.'));
       return;
+    }
+    if (due.length) {
+      frag.append(h('section', { class: 'group', 'data-group': 'next-due' }, ghead('nx:due', 'Due', due.length),
+        h('ul', { class: 'card' }, due.map((i) => itemRow(i, list(i), '', true, { crumb: !!parentOf(i) })))));
     }
     if (proj.length) {
       frag.append(h('section', { class: 'group', 'data-group': 'next-proj' }, ghead('nx:proj', 'From projects', proj.length),
@@ -80,7 +87,7 @@ export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, by
       h('div', { class: 'pfoot' },
         areaName(p.area) && h('span', { class: 'apill', text: areaName(p.area) }),
         h('span', { text: `${done}/${st.length} done${waiting ? ` · ${waiting} waiting` : ''}${stateOf(p) === 'waiting' ? ' · project waiting' : ''}` }),
-        h('button', { type: 'button', class: `link-btn pfocus${foc ? ' on' : ''}`, 'data-act': 'project-focus', 'data-pid': p.id,
+        S.focusOn && h('button', { type: 'button', class: `link-btn pfocus${foc ? ' on' : ''}`, 'data-act': 'project-focus', 'data-pid': p.id,
           'aria-pressed': String(foc), text: foc ? '★ in Focus' : '☆ Focus' })));
   }
 
@@ -141,7 +148,7 @@ export function initProjects({ h, icon, S, kids, taskItem, parentOf, stateOf, by
       S.reviewReturn === p.id ? h('button', { type: 'button', class: 'link-btn pback', 'data-act': 'back-review' }, '‹ Back to the review')
         : h('button', { type: 'button', class: 'link-btn pback', 'data-act': 'back-projects' }, '‹ Projects'),
       h('span', { class: 'pgrow' }),
-      h('button', { type: 'button', class: `link-btn pfocus${foc ? ' on' : ''}`, 'data-act': 'project-focus', 'data-pid': p.id,
+      S.focusOn && h('button', { type: 'button', class: `link-btn pfocus${foc ? ' on' : ''}`, 'data-act': 'project-focus', 'data-pid': p.id,
         'aria-pressed': String(foc), text: foc ? '★ in Focus' : '☆ Put in Focus' }),
       h('button', { type: 'button', class: 'link-btn', 'data-act': 'project-edit', 'data-pid': p.id, text: 'Edit' })));
     if (areaList().length || p.area) {

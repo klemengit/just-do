@@ -313,6 +313,10 @@ def main():
     api.c.patch("/api/me", json={"review_enabled": False}).raise_for_status()
     if a.user2:
         Api(a.base, a.user2, a.password2).c.patch("/api/me", json={"review_enabled": False}).raise_for_status()
+    # Focus and Today are off by default; the checks below use them, the "pure GTD" checks turn them off and on again.
+    api.c.patch("/api/me", json={"focus_on": True, "today_on": True}).raise_for_status()
+    if a.user2:
+        Api(a.base, a.user2, a.password2).c.patch("/api/me", json={"focus_on": True, "today_on": True}).raise_for_status()
     shop = f"Shop {tag}"
 
     with sync_playwright() as p, tempfile.TemporaryDirectory() as profile:
@@ -692,8 +696,10 @@ def main():
                 expect(page.locator("#dlg-sub h2")).to_have_text("Settings")
                 page.click("#dlg-sub [data-page=lists]")
                 expect(page.locator("#dlg-sub h2")).to_have_text("Lists")
-                for k in ("today", "focus", "next", "projects", "reference"):
+                for k in ("next", "projects", "reference"):
                     expect(page.locator(f"#dlg-sub [data-pref={k}]")).to_have_count(1)
+                for k in ("today_on", "focus_on"):  # a setting of the account, not of the device
+                    expect(page.locator(f"#dlg-sub [data-screen-set={k}]")).to_have_count(1)
                 # Next off: the tab and the screen go; back on again
                 page.locator("#dlg-sub [data-pref=next] [data-v=false]").click()
                 esc_all(page)
@@ -1591,7 +1597,7 @@ def main():
                     open_menu(page)
                     page.locator("#dlg-lists [data-act=settings]").click()
                     page.click("#dlg-sub [data-page=lists]")
-                    page.locator("#dlg-sub [data-pref=focus] [data-v=true]").click()
+                    page.locator("#dlg-sub [data-screen-set=focus_on] [data-v=true]").click()
                     esc_all(page)
                     expect(side).to_have_count(1)
                 finally:
@@ -2866,7 +2872,7 @@ def main():
                     open_menu(page)
                     page.click("#dlg-lists [data-act=settings]")
                     page.click("#dlg-sub [data-page=lists]")
-                    page.locator("[data-pref=today] [data-v=false]").click()
+                    page.locator("[data-screen-set=today_on] [data-v=false]").click()
                     esc_all(page)
                     expect(page.locator("#side-lists .menu-li", has=page.locator(".name", has_text="Today"))).to_have_count(0)
                     open_menu(page)
@@ -2875,7 +2881,7 @@ def main():
                     open_menu(page)
                     page.click("#dlg-lists [data-act=settings]")
                     page.click("#dlg-sub [data-page=lists]")
-                    page.locator("[data-pref=today] [data-v=true]").click()
+                    page.locator("[data-screen-set=today_on] [data-v=true]").click()
                     esc_all(page)
                     expect(page.locator("#side-lists .menu-li", has=page.locator(".name", has_text="Today"))).to_have_count(1)
                 finally:
@@ -4743,6 +4749,88 @@ def main():
                     page.set_viewport_size({"width": 390, "height": 844})
 
             check("suggest: Clarify opens without the chat service; its request is declined while none is online", sg_request)
+
+            # ----- pure GTD: Focus and Today are off by default -----
+            def pure_gtd():
+                from datetime import date, timedelta
+                t = date.today()
+                tasks = api.c.post("/api/me/tasks").json()["id"]
+                api.c.patch("/api/me", json={"focus_on": False, "today_on": False}).raise_for_status()
+                assert api.c.get("/api/me").json()["focus_on"] is False
+                names = {k: f"pg-{k} {tag}" for k in ("plain", "late", "today", "soon")}
+                for k, due in (("plain", None), ("late", t - timedelta(days=3)), ("today", t), ("soon", t + timedelta(days=5))):
+                    body = {"id": str(uuid.uuid4()), "list_id": tasks, "text": names[k]}
+                    if due:
+                        body["due"] = due.isoformat()
+                    api.c.post("/api/items", json=body).raise_for_status()
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    page.goto(base + "#today")  # a link to Today opens Next
+                    page.reload()
+                    expect(page.locator("#list-name")).to_have_text("Next", timeout=10000)
+                    side = page.locator("#side-lists .menu-btn .name")
+                    expect(side.filter(has_text=re.compile("^(Today|Focus)$"))).to_have_count(0)
+                    expect(side.filter(has_text=re.compile("^Next$"))).to_have_count(1)
+                    # late and due-today first (by date), with their due dates; later dates keep their place
+                    expect(row(page, names["late"])).to_be_visible()
+                    texts = page.locator("#items .row .t").all_inner_texts()
+                    assert texts.index(names["late"]) < texts.index(names["today"]) < texts.index(names["plain"]), texts
+                    assert texts.index(names["today"]) < texts.index(names["soon"]), texts
+                    expect(row(page, names["late"]).locator(".due.late")).to_be_visible()
+                    expect(row(page, names["today"]).locator(".due.today")).to_be_visible()
+                    # f does nothing, no star, no Focus in the menu or the editor
+                    gtd_key(names["plain"], "f")
+                    page.wait_for_timeout(500)
+                    expect(row(page, names["plain"]).locator(".focusmark")).to_have_count(0)
+                    assert names["plain"] not in [i["text"] for i in api.c.get("/api/focus").json()]
+                    row(page, names["plain"]).locator(".t").click(button="right")
+                    expect(page.locator(".ctxm-item", has_text="Waiting")).to_be_visible()
+                    expect(page.locator(".ctxm-item", has_text="Focus")).to_have_count(0)
+                    page.keyboard.press("Escape")
+                    row(page, names["plain"]).locator(".t").click()
+                    expect(page.locator("#dlg-edit")).to_be_visible()
+                    expect(page.locator("#dlg-edit [data-chip=focus]")).to_have_count(0)
+                    page.keyboard.press("Escape")
+                    # Settings: Focus limit page is gone, switches are off
+                    open_menu(page)
+                    page.click("#dlg-lists [data-act=settings]")
+                    expect(page.locator("#dlg-sub [data-page=focus]")).to_have_count(0)
+                    page.click("#dlg-sub [data-page=lists]")
+                    for k in ("today_on", "focus_on"):
+                        expect(page.locator(f"#dlg-sub [data-screen-set={k}] [data-v=false]")).to_have_attribute("aria-pressed", "true")
+                    gtd_shot("pure-gtd-settings.png")
+                    esc_all(page)
+                    gtd_shot("pure-gtd-next.png")
+                    # phone: Inbox, Next, Projects, Lists
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    expect(page.locator("#tabs .tab .tab-t")).to_have_text(["Inbox", "Next", "Projects", "Lists"])
+                    gtd_shot("pure-gtd-phone.png")
+                    # on again from Settings: the screens and the f key are back
+                    page.set_viewport_size({"width": 1280, "height": 800})
+                    open_menu(page)
+                    page.click("#dlg-lists [data-act=settings]")
+                    page.click("#dlg-sub [data-page=lists]")
+                    page.locator("#dlg-sub [data-screen-set=today_on] [data-v=true]").click()
+                    page.locator("#dlg-sub [data-screen-set=focus_on] [data-v=true]").click()
+                    wait_for(lambda: api.c.get("/api/me").json()["today_on"] and api.c.get("/api/me").json()["focus_on"], what="screens on")
+                    esc_all(page)
+                    expect(side.filter(has_text=re.compile("^Today$"))).to_have_count(1)
+                    expect(side.filter(has_text=re.compile("^Focus$"))).to_have_count(1)
+                    page.reload()
+                    expect(page.locator("#list-name")).not_to_have_text("Lists", timeout=10000)
+                    gtd_open("Today")
+                    texts = page.locator("#items .row .t").all_inner_texts()
+                    assert names["late"] in texts and names["today"] in texts and names["soon"] not in texts, texts
+                    gtd_open("Next")
+                    gtd_key(names["plain"], "f")
+                    expect(row(page, names["plain"]).locator(".focusmark")).to_be_visible()
+                    gtd_key(names["plain"], "f")
+                    expect(row(page, names["plain"]).locator(".focusmark")).to_have_count(0)
+                finally:
+                    api.c.patch("/api/me", json={"focus_on": True, "today_on": True}).raise_for_status()
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("pure GTD: Focus and Today off by default; Next shows what is due first; on again from Settings", pure_gtd)
 
             # ----- Phone layout -----
             ph = {}

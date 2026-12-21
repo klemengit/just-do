@@ -1,4 +1,4 @@
-// Weekly review: when it is due, the full-screen review in five steps (Inbox, Projects, Waiting, Someday, Focus,
+// Weekly review: when it is due, the full-screen review in five steps (Inbox, Projects, Waiting, Someday, Focus if switched on,
 // after a quiet period a catch-up step first), and its settings form. Settings live on the server (per user) and
 // arrive with every sync as S.review; this file only reads them and writes changes through save(). Decisions are
 // ordinary commits, so they sync like any edit.
@@ -194,7 +194,7 @@ export function initReview(ctx) {
     if (st?.paused) { resume(); return; }
     const last = S.review.last_review_at;
     const groups = last == null || now() - last > CATCHUP_DAYS * DAY ? staleByList() : [];
-    st = { steps: [...(groups.length ? ['catchup'] : []), ...STEPS.map(([k]) => k)], si: 0, pi: 0, projIds: null, hist: [],
+    st = { steps: [...(groups.length ? ['catchup'] : []), ...STEPS.filter(([k]) => k !== 'focus' || S.focusOn).map(([k]) => k)], si: 0, pi: 0, projIds: null, hist: [],
       res: new Map(), wait: null, some: null, focus: null, groups, msg: '', keys: {}, paused: null, focusAll: false };
     enter();
     ctx.openSheet('#dlg-review', (b) => fill(b, skeleton()));
@@ -236,7 +236,7 @@ export function initReview(ctx) {
     st = null;
     dlg().close();
     await save({ last_review_at: now(), review_snoozed_until: null });
-    ctx.toast(`Review done. In Focus: ${S.focusLimit > 0 ? `${n} of ${S.focusLimit}` : n}`);
+    ctx.toast(S.focusOn ? `Review done. In Focus: ${S.focusLimit > 0 ? `${n} of ${S.focusLimit}` : n}` : 'Review done');
   }
 
   /** "Open to edit": the review steps aside for the project screen, which offers "Back to the review". */
@@ -406,7 +406,7 @@ export function initReview(ctx) {
       });
       const node = h('article', { class: 'rv-card rv-catchup' },
         h('h2', { class: 'rv-title', text: `${plural(total, 'task', 'tasks')} untouched for ${STALE_DAYS} days or more` }),
-        h('p', { class: 'rv-lead', text: 'It has been a while since the last review. Sort them by list first: park a list in Someday or keep it. The five steps come after.' }),
+        h('p', { class: 'rv-lead', text: 'It has been a while since the last review. Sort them by list first: park a list in Someday or keep it. The other steps come after.' }),
         ...rows);
       return { node, actions: [{ id: 'rv-next', label: 'Continue', hint: '⏎', keys: ['Enter'], primary: true, run: next }, backAction()] };
     },
@@ -445,7 +445,7 @@ export function initReview(ctx) {
         openSteps.length ? h('ul', { class: 'rv-steplist' }, openSteps.slice(0, SHOWN).map((k) => h('li', { class: nx.includes(k) ? 'nx' : '' },
           nx.includes(k) && h('span', { class: 'arrow', text: '→' }), h('span', { text: k.text }), lbl(k) && h('small', { text: lbl(k) }))),
         openSteps.length > SHOWN && h('li', { class: 'more', text: `and ${openSteps.length - SHOWN} more` })) : null,
-        h('p', { class: 'rv-sub', text: `${done}/${steps.length} steps done${proj.inFocus(p) ? ' · ★ in Focus' : ''}` }),
+        h('p', { class: 'rv-sub', text: `${done}/${steps.length} steps done${S.focusOn && proj.inFocus(p) ? ' · ★ in Focus' : ''}` }),
         !nx.length && h('p', { class: 'stuckmsg', text: 'No next action.' }),
         !nx.length && h('label', { class: 'field rv-addfield' }, 'What is the very next step?',
           h('input', { class: 'rv-addnext', name: 'rv-next-step', autocomplete: 'off', maxlength: 10000, placeholder: 'Add it here ⏎', 'data-pid': p.id })),
