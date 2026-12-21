@@ -74,6 +74,7 @@ class ItemBody(BaseModel):
     goal: str | None = Field(default=None, max_length=sync.MAX_GOAL)
     parallel: bool | None = None
     area: str | None = Field(default=None, max_length=sync.MAX_AREA)
+    context: str | None = Field(default=None, max_length=sync.MAX_AREA)
     ts: sync.SafeInt | None = None
 
 
@@ -102,6 +103,7 @@ class ItemPatch(BaseModel):
     parallel: bool | None = None
     area: str | None = Field(default=None, max_length=sync.MAX_AREA)
     focus: bool | None = None
+    context: str | None = Field(default=None, max_length=sync.MAX_AREA)
 
 
 class AreaBody(BaseModel):
@@ -120,6 +122,7 @@ class MeBody(BaseModel):
     review_snoozed_until: sync.SafeStrictInt | None = None
     lists_wizard_at: sync.SafeStrictInt | None = None
     areas: list[AreaBody] | None = None
+    contexts: list[AreaBody] | None = None
     focus_on: StrictBool | None = None
     today_on: StrictBool | None = None
     style: str | None = None
@@ -380,6 +383,11 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
             if body.style not in ("gtd", "simple"):
                 raise HTTPException(422, "style must be gtd or simple")
             review["style"] = body.style
+        if "contexts" in sent:  # null or [] = none
+            try:
+                review["contexts"] = None if not body.contexts else json.dumps(db.clean_contexts(body.contexts))
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from None
         if "areas" in sent:  # null goes back to the defaults
             try:
                 review["areas"] = None if body.areas is None else json.dumps(db.clean_areas(body.areas))
@@ -524,7 +532,7 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
     def add_item(body: ItemBody, user=Depends(get_user), conn: sqlite3.Connection = Depends(get_conn)):
         fields = {"list_id": body.list_id, "text": body.text}
         for k in ("store", "tags", "notes", "due", "remind_at", "remind_email", "repeat", "state", "waiting_for", "state_date", "parent_id",
-                  "kind", "name", "goal", "parallel", "area"):
+                  "kind", "name", "goal", "parallel", "area", "context"):
             if getattr(body, k) is not None:
                 fields[k] = getattr(body, k)
         change = {"entity": "item", "id": body.id, "ts": body.ts or db.now_ms(), "fields": fields}
@@ -566,6 +574,7 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
         list_id: str,
         done: str = "all",
         state: str = "all",
+        context: str | None = None,
         user=Depends(get_user),
         conn: sqlite3.Connection = Depends(get_conn),
     ):
@@ -581,6 +590,10 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
         if state != "all":
             sql += " AND state = ?"
             args.append(state)
+        if context is not None:  # "" = items with no context
+            sql += " AND context IS NULL" if context == "" else " AND context = ?"
+            if context != "":
+                args.append(context)
         rows = conn.execute(sql + " ORDER BY position, id", args).fetchall()
         kids: dict[str, list[int]] = {}
         for pid, d in conn.execute(
@@ -653,7 +666,7 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
         sent = body.model_fields_set
         fields = {}
         for k in ("text", "store", "tags", "due", "notes", "list_id", "repeat", "state", "waiting_for", "state_date", "parent_id",
-                  "kind", "name", "goal", "parallel", "area"):
+                  "kind", "name", "goal", "parallel", "area", "context"):
             if k in sent:
                 fields[k] = getattr(body, k)
         for k in ("state", "kind", "parallel"):

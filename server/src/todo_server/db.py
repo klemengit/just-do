@@ -223,6 +223,10 @@ MIGRATIONS = [
     ("users", "today_on", "INTEGER"),
     # Style: "gtd" (everything) or "simple" (lists and tasks only). NULL = never set = gtd.
     ("users", "style", "TEXT"),
+    # GTD contexts (places), per user: JSON [{"key", "name"}, ...]; NULL = none (the feature is invisible until set).
+    # An item has at most one context key; a step has its own (it does not follow its project).
+    ("users", "contexts", "TEXT"),
+    ("items", "context", "TEXT"),
     # A suggestion for Clarify on an inbox item (JSON object, see sync.clean_suggestion); NULL = none.
     # Set only through PUT /api/items/{id}/suggestion; cleared when the item leaves the Inbox.
     ("items", "suggestion", "TEXT"),
@@ -261,21 +265,40 @@ def areas_of(row: sqlite3.Row | None) -> list[dict]:
     return [dict(a) for a in DEFAULT_AREAS]
 
 
-def clean_areas(areas: list) -> list[dict]:
+def contexts_of(row: sqlite3.Row | None) -> list[dict]:
+    """A user's contexts (places): the stored list, or none."""
+    raw = row["contexts"] if row is not None and "contexts" in row.keys() else None
+    if raw:
+        try:
+            got = json.loads(raw)
+            if isinstance(got, list):
+                return got
+        except ValueError:
+            pass
+    return []
+
+
+def clean_contexts(contexts: list) -> list[dict]:
+    """Checked contexts for storage, or ValueError; same rules as the areas."""
+    return clean_areas(contexts, "context")
+
+
+def clean_areas(areas: list, noun: str = "area") -> list[dict]:
     """Checked areas for storage, or ValueError. Keys are unique (case-insensitive) and at most 40
     characters (the item field `area`); names are 1 to 40 characters."""
+    areas_ = noun  # the word used in the messages
     if len(areas) > MAX_AREAS:
-        raise ValueError(f"at most {MAX_AREAS} areas")
+        raise ValueError(f"at most {MAX_AREAS} {areas_}s")
     out, seen = [], set()
     for a in areas:
         key = a.key.strip() if isinstance(a.key, str) else ""
         name = " ".join(a.name.split()) if isinstance(a.name, str) else ""
         if not key or len(key) > 40:
-            raise ValueError("an area key must be 1 to 40 characters")
+            raise ValueError(f"a {areas_} key must be 1 to 40 characters")
         if not name or len(name) > MAX_AREA_NAME:
-            raise ValueError(f"an area name must be 1 to {MAX_AREA_NAME} characters")
+            raise ValueError(f"a {areas_} name must be 1 to {MAX_AREA_NAME} characters")
         if key.casefold() in seen:
-            raise ValueError(f"duplicate area key: {key}")
+            raise ValueError(f"duplicate {areas_} key: {key}")
         seen.add(key.casefold())
         out.append({"key": key, "name": name})
     return out
@@ -806,6 +829,7 @@ def self_json(row: sqlite3.Row) -> dict:
         "lists_wizard_at": row["lists_wizard_at"] if "lists_wizard_at" in row.keys() else None,
         "focus_limit": row["focus_limit"] if "focus_limit" in row.keys() else 5,
         "areas": areas_of(row),
+        "contexts": contexts_of(row),
         **screens_json(row),
         **review_json(row),
     }
@@ -923,6 +947,7 @@ def item_json(row: sqlite3.Row) -> dict:
         "goal": row["goal"],
         "parallel": bool(row["parallel"]),
         "area": row["area"],
+        "context": row["context"] if "context" in row.keys() else None,
         "suggestion": json.loads(row["suggestion"]) if "suggestion" in row.keys() and row["suggestion"] else None,
         "position": row["position"],
         "deleted": bool(row["deleted"]),

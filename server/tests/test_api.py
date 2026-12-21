@@ -20,6 +20,7 @@ def test_login_me_logout(tc):
     assert body["user"].pop("focus_limit") == 5
     assert body["user"].pop("tasks_id") is None and body["user"].pop("lists_wizard_at") is None
     assert body["user"].pop("areas") == [{"key": "work", "name": "Work"}, {"key": "personal", "name": "Personal"}]
+    assert body["user"].pop("contexts") == []
     assert body["user"].pop("focus_on") is False and body["user"].pop("today_on") is False and body["user"].pop("style") == "gtd"
     assert [body["user"].pop(k) for k in ("review_enabled", "review_day", "review_time", "last_review_at", "review_snoozed_until")] \
         == [True, 5, "14:00", None, None]

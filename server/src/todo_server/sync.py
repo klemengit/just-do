@@ -22,10 +22,10 @@ LIST_FIELDS = {"name", "kind", "color", "checklist", "position", "deleted", "pin
 MEMBER_FIELDS = ("pinned", "pin_pos")  # stored per user in list_members, not on the list
 ITEM_FIELDS = {
     "list_id", "text", "store", "tags", "notes", "done", "done_at", "due", "remind_at", "remind_email", "repeat", "position",
-    "deleted", "state", "waiting_for", "state_date", "parent_id", "kind", "name", "goal", "parallel", "area",
+    "deleted", "state", "waiting_for", "state_date", "parent_id", "kind", "name", "goal", "parallel", "area", "context",
 }
 # Item fields whose names (or rules) differ from the list fields of the same name.
-ITEM_ONLY = {"kind", "name", "goal", "parallel", "area"}
+ITEM_ONLY = {"kind", "name", "goal", "parallel", "area", "context"}
 ITEM_KINDS = ("task", "project", "reference")
 STATES = ("normal", "waiting", "later")
 # Suggestions: the Clarify choices ("What is it?") and states, and the longest value of each text field.
@@ -183,7 +183,7 @@ def _clean_item_field(name: str, v):
         if not isinstance(v, bool):
             raise ValueError
         return int(v)
-    limit = {"name": MAX_NAME, "goal": MAX_GOAL, "area": MAX_AREA}[name]
+    limit = {"name": MAX_NAME, "goal": MAX_GOAL, "area": MAX_AREA, "context": MAX_AREA}[name]
     if v is not None and not (isinstance(v, str) and len(v) <= limit):
         raise ValueError
     return (v or "").strip() or None
@@ -469,8 +469,8 @@ def _apply_item(conn, uid, rid, ts, clean) -> str | None:
         conn.execute(
             """INSERT INTO items (id, list_id, text, store, tags, notes, done, done_at, due, remind_at, remind_email, repeat,
                                   position, deleted, deleted_at, created_by, created_at, rev, field_ts,
-                                  state, waiting_for, state_date, parent_id, kind, name, goal, parallel, area)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                                  state, waiting_for, state_date, parent_id, kind, name, goal, parallel, area, context)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (
                 rid,
                 clean["list_id"],
@@ -500,6 +500,7 @@ def _apply_item(conn, uid, rid, ts, clean) -> str | None:
                 clean.get("goal"),
                 clean.get("parallel", 0),
                 clean.get("area"),
+                clean.get("context"),
             ),
         )
         if clean.get("parent_id"):
@@ -643,4 +644,5 @@ def pull(conn: sqlite3.Connection, uid: int, since: int) -> dict:
         "tasks_id": me["tasks_id"] if me else None,
         "lists_wizard_at": me["lists_wizard_at"] if me else None,
         "areas": db.areas_of(me) if me else None,
+        "contexts": db.contexts_of(me) if me else None,
     }

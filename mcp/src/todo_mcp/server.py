@@ -104,7 +104,7 @@ def _item(i: dict) -> dict:
         "state": i.get("state", "normal"), "waiting_for": i.get("waiting_for"), "state_date": i.get("state_date"),
         "focus": i.get("focus", False), "parent_id": i.get("parent_id"),
         "kind": i.get("kind", "task"), "name": i.get("name"), "goal": i.get("goal"), "parallel": i.get("parallel", False),
-        "area": i.get("area"), "suggestion": i.get("suggestion"),
+        "area": i.get("area"), "context": i.get("context"), "suggestion": i.get("suggestion"),
         **({"subtasks_open": i["subtasks_open"], "subtasks_total": i["subtasks_total"]} if "subtasks_total" in i else {}),
     }
 
@@ -166,16 +166,20 @@ def lists() -> list[dict]:
 
 
 @mcp.tool()
-def items(list: str, done: str = "open", state: str = "all") -> list[dict]:
+def items(list: str, done: str = "open", state: str = "all", context: str | None = None) -> list[dict]:
     """Items of one list. `list` is a list name (any case) or id. `done` is "open" (default), "done" or "all".
     `state` is "all" (default), "normal", "waiting" or "later". Each item has state, waiting_for, state_date
     and `focus` (true when it is in your own Focus). A subtask has `parent_id`; a task with subtasks (a project)
     has `subtasks_open` and `subtasks_total`. `kind` is "task", "project" or "reference"; a project also has
-    `name`, `goal` and `parallel` (true = its steps go in any order); `area` is an area key or null."""
+    `name`, `goal` and `parallel` (true = its steps go in any order); `area` is an area key or null; `context` is a context (place) key or null. Pass `context` to list only the
+    items with that context key ("" = items with no context)."""
     flag = {"open": "false", "done": "true", "all": "all"}.get(done)
     if flag is None:
         raise TodoError('done must be "open", "done" or "all"')
-    return [_item(i) for i in api.call("GET", f"/api/lists/{_list_id(list)}/items", params={"done": flag, "state": state})]
+    params = {"done": flag, "state": state}
+    if context is not None:
+        params["context"] = context
+    return [_item(i) for i in api.call("GET", f"/api/lists/{_list_id(list)}/items", params=params)]
 
 
 @mcp.tool()
@@ -197,6 +201,7 @@ def add(
     goal: str | None = None,
     parallel: bool | None = None,
     area: str | None = None,
+    context: str | None = None,
 ) -> list[dict]:
     """Add one or more items to a list. `text` is a string or a list of strings, one item each.
     Quick-add syntax: trailing `@store` tokens set the stores, e.g. "milk 2l @hofer" or "carrots @lidl @hofer" (stored as "Lidl, Hofer").
@@ -212,7 +217,7 @@ def add(
     `state` ("normal", "waiting", "later"), `waiting_for` and `state_date` (YYYY-MM-DD) set the task state, see `update`.
     `parent` (optional, an item id) makes the new items subtasks of that task. The parent must be in the same
     list and must not be a subtask itself (one level only). A task that gets its first subtask becomes a project.
-    `kind`, `name`, `goal`, `parallel` and `area` are as in `update`.
+    `kind`, `name`, `goal`, `parallel`, `area` and `context` are as in `update`.
     Returns the created items."""
     lid = _list_id(list)
     remind = to_utc(remind_at) if remind_at else None
@@ -246,7 +251,7 @@ def add(
             body["state_date"] = state_date
         if parent:
             body["parent_id"] = parent
-        for k, v in (("kind", kind), ("name", name), ("goal", goal), ("parallel", parallel), ("area", area)):
+        for k, v in (("kind", kind), ("name", name), ("goal", goal), ("parallel", parallel), ("area", area), ("context", context)):
             if v is not None:
                 body[k] = v
         out.append(_item(api.call("POST", "/api/items", json=body)))
@@ -281,6 +286,7 @@ def update(
     goal: str | None = None,
     parallel: bool | None = None,
     area: str | None = None,
+    context: str | None = None,
 ) -> dict:
     """Change an item. Only the given fields change. `due` is YYYY-MM-DD; "" clears due or store.
     `tags` replaces the item's tags (a list of words, no #); [] clears them.
@@ -299,7 +305,8 @@ def update(
     Deleting a task deletes its subtasks. `move_to_list` is a list name or id.
     `kind` is "task", "project" or "reference". A project has a short `name`, a `goal` (what "done" looks like)
     and `parallel` (true = Any order: every open normal step is a next action; false = In order: only the first).
-    `area` is an area key such as "work". "" clears name, goal or area. Returns the item."""
+    `area` is an area key such as "work". `context` is a context (place) key such as "office"; a step has its own,
+    it does not follow its project. "" clears name, goal, area or context. Returns the item."""
     body: dict = {}
     if text is not None:
         body["text"] = text
@@ -333,7 +340,7 @@ def update(
         body["parent_id"] = parent or None
     if kind is not None:
         body["kind"] = kind
-    for k, v in (("name", name), ("goal", goal), ("area", area)):
+    for k, v in (("name", name), ("goal", goal), ("area", area), ("context", context)):
         if v is not None:
             body[k] = v or None
     if parallel is not None:
