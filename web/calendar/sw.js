@@ -2,7 +2,7 @@
 import { syncNow, AuthError, apiUrl } from './sync.js';
 import { kvGet } from './db.js';
 
-const VERSION = '0.87.0';
+const VERSION = '0.88.0';
 const SNOOZE_MIN = 10; // minutes the Snooze button postpones a reminder
 const CACHE = `cal-shell-v${VERSION}`;
 const SHELL = [
