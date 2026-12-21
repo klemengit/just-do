@@ -35,6 +35,7 @@ user:   { id:int, username:str, display_name:str }
         (login and /api/me also return, for the caller: is_admin:bool, email:str|null,
         email_enabled:bool = the server has SMTP configured, focus_limit:int 0..100 = Focus limit, default 5,
         focus_on:bool, today_on:bool = the optional Focus and Today screens, both false until set,
+        style:"gtd"|"simple" = the app style, default "gtd",
         review_enabled:bool, review_day:int 0..6, review_time:"HH:MM", last_review_at:int|null, review_snoozed_until:int|null
         = weekly review settings, see "Weekly review"; tasks_id:uuid|null, lists_wizard_at:int|null, see "Tasks list";
         areas:[{key:str, name:str}], see "Areas")
@@ -179,6 +180,7 @@ Request `{ "email": "name@example.com", "focus_limit": 5, "review_enabled": true
 `focus_limit` is an integer 0 to 100 (0 = no limit), otherwise `422`. The server only stores it; clients enforce it.
 `focus_on` and `today_on` are booleans (`null` or another type: `422`), default `false`: whether the user's clients show the
 Focus and Today screens. The server only stores them; the `focus` field and the Focus rows work either way.
+`style` is `"gtd"` (default) or `"simple"` (lists and tasks only, no GTD screens), otherwise `422`; stored only.
 Weekly review settings (all per user, see "Weekly review"): `review_enabled` bool (default `true`), `review_day`
 integer 0 (Sunday) to 6 (Saturday) (default 5, Friday), `review_time` `"HH:MM"` (default `"14:00"`),
 `last_review_at` and `review_snoozed_until` ms or `null` (default `null`; `null` clears). Anything else: `422`.
@@ -291,7 +293,7 @@ Response:
   even if those items have an old `rev`. The server does this by bumping the
   `rev` of the list and all its items when membership changes.
 - `focus`: the caller's own Focus rows with `rev > since` (`on: false` = removed). Nobody else's Focus is
-  ever sent. `focus_limit`: the caller's Focus limit, sent on every pull. `screens`: `{ focus_on, today_on }`, also on every pull. `review`: the caller's five weekly
+  ever sent. `focus_limit`: the caller's Focus limit, sent on every pull. `screens`: `{ focus_on, today_on, style }`, also on every pull. `review`: the caller's five weekly
   review settings (`review_enabled`, `review_day`, `review_time`, `last_review_at`, `review_snoozed_until`), also
   on every pull, so all devices know when the last review was done. `tasks_id` and `lists_wizard_at`: see
   "Tasks list", also on every pull. `areas`: the caller's areas (see "Areas"), on every pull.

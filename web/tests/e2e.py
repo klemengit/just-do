@@ -4832,6 +4832,85 @@ def main():
 
             check("pure GTD: Focus and Today off by default; Next shows what is due first; on again from Settings", pure_gtd)
 
+            # ----- simple style: lists and tasks only -----
+            def simple_style():
+                tasks = api.c.post("/api/me/tasks").json()["id"]
+                shop_id = next(l["id"] for l in api.c.get("/api/lists").json() if l["name"] == shop)
+                api.c.patch("/api/me", json={"style": "simple"}).raise_for_status()
+                page.evaluate(f"localStorage.setItem('todo-prefs', JSON.stringify({{tabList: '{shop_id}'}}))")
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    safe_reload(page)
+                    expect(page.locator("#list-name")).to_have_text(shop, timeout=10000)  # opens on the pinned list
+                    names = page.locator("#side-lists .menu-li .name")
+                    expect(names.filter(has_text=re.compile("^(Today|Focus|Next|Reference)$"))).to_have_count(0)
+                    for n in ("Inbox", "Tasks", "Projects"):
+                        expect(names.filter(has_text=re.compile(f"^{n}$"))).to_have_count(1)
+                    expect(page.locator("#side-areas")).to_be_hidden()
+                    gtd_shot("simple-desktop.png")
+                    # a link to a hidden screen opens the start list
+                    page.goto(base + "#next")
+                    safe_reload(page)
+                    expect(page.locator("#list-name")).to_have_text(shop, timeout=10000)
+                    # a task added in a list goes to that list; in Tasks to the Tasks list; in the Inbox to the Inbox
+                    add(page, f"sm-shop {tag}")
+                    wait_for(lambda: (api.item(f"sm-shop {tag}") or {}).get("list_id") == shop_id, what="item in the shopping list")
+                    page.locator("#side-lists .menu-btn", has=page.locator(".name", has_text=re.compile("^Tasks$"))).click()
+                    expect(page.locator("#list-name")).to_have_text("Tasks")
+                    add(page, f"sm-task {tag}")
+                    wait_for(lambda: (api.item(f"sm-task {tag}") or {}).get("list_id") == tasks, what="item in Tasks")
+                    synced(page, f"sm-task {tag}")
+                    # no state actions: menu, key w
+                    row(page, f"sm-task {tag}").locator(".t").click(button="right")
+                    expect(page.locator(".ctxm-item", has_text="Complete")).to_be_visible()
+                    for gone in ("Waiting", "Later", "Focus"):
+                        expect(page.locator(".ctxm-item", has_text=gone)).to_have_count(0)
+                    page.keyboard.press("Escape")
+                    gtd_key(f"sm-task {tag}", "w")
+                    page.wait_for_timeout(400)
+                    expect(page.locator("#dlg-lists[open]")).to_have_count(0)
+                    page.locator("#side-lists .menu-btn", has=page.locator(".name", has_text=re.compile("^Inbox$"))).click()
+                    expect(page.locator("#list-name")).to_have_text("Inbox")
+                    add(page, f"sm-in {tag}")
+                    wait_for(lambda: (api.item(f"sm-in {tag}") or {}).get("list_id") == api.c.post("/api/sync", json={"since": 0, "pull": True, "changes": []}).json()["inbox_id"], what="item in the Inbox")
+                    expect(page.locator("[data-act=clarify]")).to_have_count(0)
+                    # Settings: the style switch on top; no Today, Focus or Next rows; no review, areas or Focus pages
+                    open_menu(page)
+                    expect(page.locator("#dlg-lists [data-act=review]")).to_have_count(0)
+                    page.click("#dlg-lists [data-act=settings]")
+                    for k in ("focus", "areas", "review"):
+                        expect(page.locator(f"#dlg-sub [data-page={k}]")).to_have_count(0)
+                    page.click("#dlg-sub [data-page=lists]")
+                    expect(page.locator("#dlg-sub [data-screen-set=style] [data-v=simple]")).to_have_attribute("aria-pressed", "true")
+                    for k in ("today_on", "focus_on"):
+                        expect(page.locator(f"#dlg-sub [data-screen-set={k}]")).to_have_count(0)
+                    expect(page.locator("#dlg-sub [data-pref=next]")).to_have_count(0)
+                    gtd_shot("simple-settings.png")
+                    esc_all(page)
+                    # phone bar: Inbox, the start list, Tasks, Projects, Lists
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    expect(page.locator("#tabs .tab .tab-t")).to_have_text(["Inbox", shop, "Tasks", "Projects", "Lists"])
+                    page.evaluate("localStorage.removeItem('todo-prefs')")  # no pinned list: opens on Lists
+                    safe_reload(page)
+                    expect(page.locator("#list-name")).to_have_text("Lists", timeout=10000)
+                    # back to GTD: everything is there again, nothing was changed
+                    page.set_viewport_size({"width": 1280, "height": 800})
+                    open_menu(page)
+                    page.click("#dlg-lists [data-act=settings]")
+                    page.click("#dlg-sub [data-page=lists]")
+                    page.locator("#dlg-sub [data-screen-set=style] [data-v=gtd]").click()
+                    wait_for(lambda: api.c.get("/api/me").json()["style"] == "gtd", what="style gtd")
+                    esc_all(page)
+                    names = page.locator("#side-lists .menu-li .name")
+                    for n in ("Today", "Focus", "Next"):
+                        expect(names.filter(has_text=re.compile(f"^{n}$"))).to_have_count(1)
+                finally:
+                    api.c.patch("/api/me", json={"style": "gtd"}).raise_for_status()
+                    page.evaluate("localStorage.removeItem('todo-prefs')")
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("simple style: bar, opens on the pinned list, hidden screens, add in lists, back to GTD", simple_style)
+
             # ----- Phone layout -----
             ph = {}
 

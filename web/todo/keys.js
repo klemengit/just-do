@@ -120,7 +120,7 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
       document.body.append(d);
     }
     openSheet('#dlg-keys', (b) => fill(b, h('h2', { text: 'Keyboard shortcuts' }),
-      h('dl', { class: 'keys-list' }, HELP.filter(([k]) => k !== 'f' || S.focusOn).flatMap(([k, t]) => [h('dt', null, h('kbd', { text: k })), h('dd', { text: t })])),
+      h('dl', { class: 'keys-list' }, HELP.filter(([k]) => (k !== 'f' || (S.focusOn && S.style !== 'simple')) && !(S.style === 'simple' && ['w', 'Shift+L', 'Shift+R'].includes(k))).flatMap(([k, t]) => [h('dt', null, h('kbd', { text: k })), h('dd', { text: t })])),
       h('h3', { text: 'In an open item' }),
       h('dl', { class: 'keys-list' }, HELP_ITEM.flatMap(([k, t]) => [h('dt', null, h('kbd', { text: k })), h('dd', { text: t })]))));
   }
@@ -170,7 +170,7 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
       const r = cursorRow();
       if (r) { const b = r.getBoundingClientRect(); taskMenu(r.dataset.id, b.left + 40, b.bottom - 4, { returnFocus: r, focusFirst: true }); } else used = false;
     } else if (k === 'e' || k === 'Enter') { const r = cursorRow(); if (r) openEdit(r.dataset.id); else used = false; }
-    else if ((k === 'f' && S.focusOn) || k === 'w' || k === 'L') { const r = cursorRow(); if (r) stateKey(k === 'f' ? 'focus' : k === 'w' ? 'waiting' : 'later', r.dataset.id, r); else used = false; }
+    else if ((k === 'f' && S.focusOn && S.style !== 'simple') || ((k === 'w' || k === 'L') && S.style !== 'simple')) { const r = cursorRow(); if (r) stateKey(k === 'f' ? 'focus' : k === 'w' ? 'waiting' : 'later', r.dataset.id, r); else used = false; }
     else if (k === 'R') openReview();
     else if (k === 'm') {
       const r = cursorRow();

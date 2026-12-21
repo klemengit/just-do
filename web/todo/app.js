@@ -31,7 +31,7 @@ const S = {
   pending: new Set(), pendingCount: 0,
   inboxId: null, tasksId: null, listsWizardAt: null, areas: null, serverStores: [], storeSet: DEFAULT_STORES, colors: {}, current: null,
   chip: null, pend: { due: null, remind: null, repeat: null }, auto: null, dropped: new Set(), match: null, remindOpen: false, sheetNew: false, doneOpen: false, shareText: null,
-  fresh: new Set(), storeCache: null, focus: new Set(), focusLimit: 5, focusOn: false, todayOn: false, laterOpen: false,
+  fresh: new Set(), storeCache: null, focus: new Set(), focusLimit: 5, focusOn: false, todayOn: false, style: 'gtd', laterOpen: false,
   sync: { running: false, last: 0, error: '' },
 };
 
@@ -102,6 +102,7 @@ async function loadState() {
   const scr = r.screens || r.user || {};
   S.focusOn = scr.focus_on === true;
   S.todayOn = scr.today_on === true;
+  S.style = scr.style === 'simple' ? 'simple' : 'gtd';
   S.snoozeMin = SNOOZE_CHOICES.some(([m]) => m === r.snooze) ? r.snooze : 60;
   if (S.current == null) S.current = r.current || null;
   if (r.last) S.sync.last = r.last;
@@ -154,8 +155,10 @@ const firstShopping = () => visibleLists().find((l) => l.kind === 'shopping') ||
 const TODAY_ID = 'today';
 const TODAY = { id: TODAY_ID, name: 'Today', kind: 'tasks', virtual: true, color: 0, members: [], deleted: false, position: -Infinity };
 /** Today and Focus are optional screens, a per-user server setting (off by default). */
-const showToday = () => S.todayOn;
-const showFocus = () => S.focusOn;
+/** Style "simple" (a per-user setting): lists and tasks only, no GTD screens. It hides Today and Focus whatever their settings say. */
+const simple = () => S.style === 'simple';
+const showToday = () => S.todayOn && !simple();
+const showFocus = () => S.focusOn && !simple();
 /** Focus is a view too, and so are Waiting and Someday (the tabs of Next): the tasks of all lists in Focus / in that state. */
 const FOCUS_ID = 'focus';
 const WAITING_ID = 'waiting';
@@ -165,11 +168,11 @@ const stateOf = (i) => i.state || 'normal';
 /** Next actions and Projects: computed views too (projects.js). A project's own screen is "project:<id>". */
 const NEXT = { id: NEXT_ID, name: 'Next', kind: 'tasks', virtual: true, color: 7, members: [], deleted: false, position: -Infinity };
 const PROJECTS = { id: PROJECTS_ID, name: 'Projects', kind: 'tasks', virtual: true, color: 1, members: [], deleted: false, position: -Infinity };
-const showNext = () => PREFS.next !== false;
+const showNext = () => PREFS.next !== false && !simple();
 /** Reference: notes kept from Clarify (items of kind "reference"); shown in the sidebar while there are some. */
 const REFERENCE_ID = 'reference';
 const REFERENCE = { id: REFERENCE_ID, name: 'Reference', kind: 'tasks', virtual: true, color: 3, members: [], deleted: false, position: -Infinity };
-const showReference = () => PREFS.reference !== false;
+const showReference = () => PREFS.reference !== false && !simple();
 /** Someday: tasks, project steps and whole projects in Later without a date; shown while there are some. */
 const SOMEDAY_ID = 'someday';
 const SOMEDAY = { id: SOMEDAY_ID, name: 'Someday', kind: 'tasks', virtual: true, color: 4, members: [], deleted: false, position: -Infinity };
@@ -198,7 +201,7 @@ const referenceItems = () => [...S.items.values()].filter((i) => i.kind === 'ref
 const areaList = () => (Array.isArray(S.areas) ? S.areas : DEFAULT_AREAS);
 const areaName = (k) => (k && areaList().find((a) => a.key === k)?.name) || null;
 /** The area picked in the switch, or '' for All. An area removed meanwhile counts as All. */
-const scopeArea = () => (PREFS.area && areaList().some((a) => a.key === PREFS.area) ? PREFS.area : '');
+const scopeArea = () => (!simple() && PREFS.area && areaList().some((a) => a.key === PREFS.area) ? PREFS.area : '');
 /** A project step belongs to its project's area; anything else to its own. */
 const areaOf = (i) => (parentOf(i) || i).area || null;
 const scoped = (items) => { const a = scopeArea(); return a ? items.filter((i) => areaOf(i) === a) : items; };
@@ -267,6 +270,7 @@ const FIXED_IDS = ['today', 'inbox', FOCUS_ID, NEXT_ID, PROJECTS_ID];
 const fixedOrderIds = () => { const o = (PREFS.fixedOrder || []).filter((id) => FIXED_IDS.includes(id)); return [...o, ...FIXED_IDS.filter((id) => !o.includes(id))]; };
 /** The screens of the sidebar and the menu: Inbox, Today, Focus, Next, Projects; their order is a per-device pref. */
 const fixedLists = () => {
+  if (simple()) return [inbox(), S.lists.get(S.tasksId), showProjects() && PROJECTS].filter((l) => l && !l.deleted);  // Inbox, Tasks, Projects
   const order = fixedOrderIds();
   const ls = [showToday() && TODAY, showFocus() && FOCUS, showNext() && NEXT, showProjects() && PROJECTS, inbox()].filter(Boolean);
   const rank = (l) => order.indexOf(l.virtual ? l.id : 'inbox');
@@ -289,20 +293,23 @@ function todayParts(withFocus = true) {
 /** Without the Today screen: open To do tasks due today or late, for the top of Next (by due date; not the Inbox, not projects). */
 const dueFirst = () => (showToday() ? [] : todayParts(false).rest.filter((i) => stateOf(i) === 'normal' && i.kind !== 'project' && i.list_id !== inbox()?.id));
 const todayItems = () => { const t = todayParts(); return [...t.focus, ...t.rest]; };
+/** Simple style: the screen the app opens on: the list pinned to the bottom bar, else the Lists screen. */
+const startList = () => keptLists().find((l) => l.id === PREFS.tabList) || LISTS;
 function currentList() {
+  if (simple() && (!S.current || [TODAY_ID, FOCUS_ID, WAITING_ID, NEXT_ID, SOMEDAY_ID, REFERENCE_ID].includes(S.current))) return startList();
   if (S.current === TODAY_ID && showToday()) return TODAY;
   if (S.current === FOCUS_ID && showFocus()) return FOCUS;
   // A saved screen or a link that points at a screen the user has switched off opens Next.
   if ((S.current === TODAY_ID || S.current === FOCUS_ID) && showNext()) return NEXT;
-  if (S.current === WAITING_ID) return WAITING;
+  if (S.current === WAITING_ID && !simple()) return WAITING;
   if ((S.current === NEXT_ID || (S.current && S.current === S.tasksId)) && showNext()) return NEXT;
   if (S.current === PROJECTS_ID && showProjects()) return PROJECTS;
   if (S.current === REFERENCE_ID && showReference()) return REFERENCE;
-  if (S.current === SOMEDAY_ID) return SOMEDAY;
+  if (S.current === SOMEDAY_ID && !simple()) return SOMEDAY;
   if (S.current === LISTS_ID) return LISTS;
   if (S.current?.startsWith?.(PROJECT_PREFIX)) return projectView(S.current.slice(PROJECT_PREFIX.length)) || PROJECTS;
   const l = S.lists.get(S.current);
-  return l && !l.deleted && l.id !== S.tasksId ? l : inbox();
+  return l && !l.deleted && (l.id !== S.tasksId || simple()) ? l : inbox();
 }
 const itemsOf = (id) => (scopedView(id) ? scoped(rawItemsOf(id)) : rawItemsOf(id));
 const rawItemsOf = (id) => id === TODAY_ID ? todayItems() : id === FOCUS_ID ? focusItems() : id === WAITING_ID ? waitingItems()
@@ -1465,7 +1472,7 @@ function openTaskMenu(id, x, y, opts = {}) {
     ...(multi ? [] : [{ label: 'Pick date…', run: () => openEdit(id, { date: true, pick: true }) }]),
   ] }] : [];
   const open = tasks && !allDone;
-  const states = open ? [
+  const states = open && !simple() ? [
     showFocus() && !multi && { label: S.focus.has(id) ? 'Unfocus' : 'Focus', hint: 'f', key: 'f', run: () => toggleFocus(id) },
     { label: 'Waiting…', hint: 'w', key: 'w', run: () => waitingSheet(items) },
     { label: 'Later', hint: 'L', items: laterEntries(items) },
@@ -2103,7 +2110,7 @@ function openItemSheet(i, isNew, opts = {}) {
     };
 
     /** Area: tasks and projects of task lists; a project step follows its project. */
-    const hasArea = () => !isShop() && !(i.parent_id && parentOf(i)) && (areaList().length > 0 || !!st.area);
+    const hasArea = () => !simple() && !isShop() && !(i.parent_id && parentOf(i)) && (areaList().length > 0 || !!st.area);
     const stateLabel = () => st.state === 'waiting' ? `Waiting${st.wfor ? `: ${st.wfor}` : ''}${st.sdate ? ` · ${dueInfo(st.sdate)[0]}` : ''}`
       : st.state === 'later' ? (st.sdate ? `Later: ${dueInfo(st.sdate)[0]}` : 'Someday') : 'State';
     function paintChips() {
@@ -2125,7 +2132,7 @@ function openItemSheet(i, isNew, opts = {}) {
           if (st.rmatch && st.auto?.repeat != null && st.auto.repeat === st.repeat) { st.dropped.add(st.rmatch.phrase.toLowerCase()); syncSheetDates(); } else st.repeat = null;
           paintChips();
         }),
-        !shop && chip('state', st.state === 'waiting' ? '⏳' : st.state === 'later' ? '💤' : '○', stateLabel(), st.state !== 'normal',
+        !simple() && !shop && chip('state', st.state === 'waiting' ? '⏳' : st.state === 'later' ? '💤' : '○', stateLabel(), st.state !== 'normal',
           () => { st.state = 'normal'; st.wfor = null; st.sdate = null; paintChips(); }),
         hasArea() && chip('area', '◐', areaName(st.area) || st.area || 'Area', !!st.area, () => { st.area = null; paintChips(); }),
         showFocus() && !shop && !isNew && !i.done && st.state === 'normal' && h('span', { class: 'sc', 'data-set': String(S.focus.has(i.id)), 'data-key': SHEET_KEYS.focus },
@@ -2500,7 +2507,13 @@ function renderTabs(l) {
   const day = showToday() ? TODAY : showFocus() ? FOCUS : null;
   const n = ib ? [...S.items.values()].filter((i) => i.list_id === ib.id && !i.deleted && !i.done && !parentOf(i)).length : 0;
   const pinned = PREFS.tabList ? keptLists().find((x) => x.id === PREFS.tabList) : null;
-  const tabs = [
+  const tasksL = simple() && S.lists.get(S.tasksId);
+  const tabs = simple() ? [
+    ib && { id: ib.id, key: 'inbox', name: 'Inbox', label: n ? `Inbox, ${n}` : 'Inbox', icon: 'inbox', n },
+    pinned && { id: pinned.id, key: 'pinned', name: pinned.name, label: `${pinned.name} (start list)`, dot: colorOf(pinned) },
+    tasksL && { id: tasksL.id, key: 'tasks', name: 'Tasks', label: 'Tasks', icon: 'check' },
+    showProjects() && { id: PROJECTS_ID, key: 'projects', name: 'Projects', label: 'Projects', icon: 'proj' },
+  ].filter(Boolean) : [
     ib && { id: ib.id, key: 'inbox', name: 'Inbox', label: n ? `Inbox, ${n}` : 'Inbox', icon: 'inbox', n },
     day && { id: day.id, key: 'today', name: day === TODAY ? 'Today' : 'Focus', label: day === TODAY ? 'Focus & Today' : 'Focus', icon: 'star' },
     showNext() && { id: NEXT_ID, key: 'next', name: 'Next', label: 'Next, Waiting and Someday', icon: 'next' },
@@ -2523,7 +2536,7 @@ function renderTabs(l) {
 }
 
 function switchList(id, dir = 0) {
-  if (id === S.tasksId) id = NEXT_ID;  // the private Tasks list is never a screen of its own: single tasks show in Next
+  if (id === S.tasksId && !simple()) id = NEXT_ID;  // the private Tasks list is never a screen of its own: single tasks show in Next
   S.current = id;
   S.chip = null;
   resetPend();
@@ -2594,7 +2607,7 @@ function menuListRow(l, cur, kind, fixedGrip = false) {
     kind === 'kept' && h('button', { type: 'button', class: 'pinbtn', 'aria-pressed': String(barred), 'data-pin': l.id,
       title: barred ? 'Pinned to the bottom bar' : 'Pin to the bottom bar',
       'aria-label': barred ? `Unpin ${l.name} from the bottom bar` : `Pin ${l.name} to the bottom bar`, onclick: () => setTabList(l, !barred) }, icon('pin')),
-    h('button', { type: 'button', class: 'more-btn', 'data-more': l.id, 'aria-label': `Manage ${l.name}`,
+    l.id !== S.tasksId && h('button', { type: 'button', class: 'more-btn', 'data-more': l.id, 'aria-label': `Manage ${l.name}`,
       onclick: () => l.id === TODAY_ID ? openManageToday() : l.virtual ? openManageFixed(l) : openManage(l.id) }, '⋯'));
 }
 
@@ -2621,7 +2634,7 @@ function fillMenuLists(ul) {
     li.replaceChildren(h('div', { class: 'pad' }, newListForm(() => $('#dlg-lists').close())));
     li.querySelector('input').focus();
   } }, icon('plus'), h('span', { class: 'name', text: 'New list' })));
-  fill(ul, fixed.map((l) => menuListRow(l, cur, 'fixed', !screen && fixed.length > 1)), fixed.length > 0 && h('li', { class: 'menu-div', role: 'separator' }),
+  fill(ul, fixed.map((l) => menuListRow(l, cur, 'fixed', !screen && !simple() && fixed.length > 1)), fixed.length > 0 && h('li', { class: 'menu-div', role: 'separator' }),
     h('li', { class: 'plabel', text: 'Lists' }),
     ref && menuListRow(ref, cur, 'view'),
     kept.map((l) => menuListRow(l, cur, 'kept')),
@@ -2647,7 +2660,7 @@ function renderSide() {
 /** The All / area switch (sidebar top, and the menu sheet on phones). Hidden when the user has no areas. */
 function areaSwitch(el) {
   const as = areaList();
-  el.hidden = !as.length;
+  el.hidden = !as.length || simple();
   const cur = scopeArea();
   fill(el, [['', 'All'], ...as.map((a) => [a.key, a.name])].map(([k, n]) => h('button', { type: 'button', class: 'asw-b', 'data-scope': k,
     'aria-pressed': String(cur === k), title: k ? `Show only ${n}` : 'Show all areas', text: n, onclick: () => setScope(k) })));
@@ -2667,7 +2680,7 @@ function menuExtras() {
   return [
     h('ul', { class: 'menu' }, h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-act': 'search',
       onclick: () => { $('#dlg-lists').close(); openSearch(); } }, icon('search'), h('span', { class: 'name', text: 'Search' }))),
-      S.review?.review_enabled !== false && h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-act': 'review',
+      S.review?.review_enabled !== false && !simple() && h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-act': 'review',
         onclick: () => { closeMenus(); review.open(); } }, icon('check'), h('span', { class: 'name', text: 'Weekly review' }), h('kbd', { class: 'menu-key', text: 'R' }))),
       h('li', null, h('a', { class: 'menu-btn', 'data-act': 'calendar', href: 'calendar/' }, icon('calendar'), h('span', { class: 'name', text: 'Calendar' })))),
     h('h3', { class: 'sec', text: 'Stores' }),
@@ -2697,7 +2710,7 @@ function buildListsScreen(frag) {
   fillMenuLists(ul);
   frag.append(h('div', { class: 'tidy lists-screen', 'data-k': 'lists-screen' },
     areaSwitch(h('div', { class: 'area-sw', id: 'lists-areas', role: 'group', 'aria-label': 'Area' })),
-    h('p', { class: 'hint-txt', text: 'Lists you keep or share: shopping, packing, reference. Your tasks are in Next, your projects in Projects.' }),
+    h('p', { class: 'hint-txt', text: simple() ? 'Your lists: shopping, packing and so on. Your own tasks are in Tasks, your projects in Projects.' : 'Lists you keep or share: shopping, packing, reference. Your tasks are in Next, your projects in Projects.' }),
     ul, ...menuExtras()));
 }
 
@@ -2746,13 +2759,19 @@ const prefSeg = (key, label, opts, again) => h('div', { class: 'set' }, h('h3', 
  * Focus and Today are optional screens: per-user server settings, off until the user turns them on. Saved on the
  * server (PATCH /api/me), kept in kv 'screens' for the next start, and read by the other devices with their next sync.
  */
+/** Simple style shows the private Tasks list as a screen: make sure it exists. */
+function needTasksList() {
+  if (simple() && !S.tasksId && S.token && navigator.onLine) clarify.ensureTasks().then((id) => { if (id) render(); });
+}
 async function setScreen(key, on) {
   try {
     const me = await api('api/me', { method: 'PATCH', body: { [key]: on } });
     S.focusOn = me.focus_on === true;
     S.todayOn = me.today_on === true;
-    S.user = { ...S.user, focus_on: S.focusOn, today_on: S.todayOn };
-    await kvSet('screens', { focus_on: S.focusOn, today_on: S.todayOn });
+    S.style = me.style === 'simple' ? 'simple' : 'gtd';
+    S.user = { ...S.user, focus_on: S.focusOn, today_on: S.todayOn, style: S.style };
+    await kvSet('screens', { focus_on: S.focusOn, today_on: S.todayOn, style: S.style });
+    needTasksList();
     render();
     return true;
   } catch (err) {
@@ -2760,16 +2779,18 @@ async function setScreen(key, on) {
     return false;
   }
 }
-const screenSeg = (key, label, help, again) => h('div', { class: 'set' }, h('h3', { text: label }),
-  h('div', { class: 'seg', role: 'group', 'aria-label': label, 'data-screen-set': key },
-    [[true, 'On'], [false, 'Off']].map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), 'aria-pressed': String((key === 'focus_on' ? S.focusOn : S.todayOn) === v), text: t,
-      onclick: async (e) => {
-        const seg = e.currentTarget.parentElement;
-        if (!(await setScreen(key, v))) return;
-        for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.v === String(v)));
-        again?.();
-      } }))),
-  help && h('p', { class: 'hint-txt', text: help }));
+const screenSeg = (key, label, help, again, opts = [[true, 'On'], [false, 'Off']]) => {
+  const cur = () => (key === 'focus_on' ? S.focusOn : key === 'today_on' ? S.todayOn : S.style);
+  return h('div', { class: 'set' }, h('div', { class: 'set-l' }, h('h3', { text: label }), help && h('p', { class: 'hint-txt', text: help })),
+    h('div', { class: 'seg', role: 'group', 'aria-label': label, 'data-screen-set': key },
+      opts.map(([v, t]) => h('button', { type: 'button', 'data-v': String(v), 'aria-pressed': String(cur() === v), text: t,
+        onclick: async (e) => {
+          const seg = e.currentTarget.parentElement;
+          if (!(await setScreen(key, v))) return;
+          for (const b of seg.children) b.setAttribute('aria-pressed', String(b.dataset.v === String(v)));
+          again?.();
+        } }))));
+};
 
 /** Choices for the Snooze button on reminder notifications, in minutes. The service worker reads the pick from kv 'snooze_min'. */
 const SNOOZE_CHOICES = [[15, '15 min'], [30, '30 min'], [60, '1 h'], [180, '3 h']];
@@ -2784,7 +2805,7 @@ const snoozeSeg = () => h('div', { class: 'set' }, h('h3', { text: 'Snooze butto
 
 /** Summary texts for the main Settings list. */
 const settingsSummary = {
-  lists: () => [S.todayOn && 'Today', S.focusOn && 'Focus', PREFS.next && 'Next', PREFS.projects && 'Projects'].filter(Boolean).join(' · ') || 'Plain',
+  lists: () => simple() ? 'Simple' : [S.todayOn && 'Today', S.focusOn && 'Focus', PREFS.next && 'Next', PREFS.projects && 'Projects'].filter(Boolean).join(' · ') || 'Plain',
   items: () => [PREFS.undoTick && 'Undo', PREFS.swipe === 'tick' ? 'Swipe ticks and deletes' : 'Swipe ticks, quick menu'].filter(Boolean).join(' · '),
   onehand: () => [PREFS.tickRight && 'Circle right', PREFS.bottomList && 'Tasks low'].filter(Boolean).join(' · ') || 'Off',
   reminders: () => S.user?.email || 'No email',
@@ -2802,15 +2823,16 @@ function openSettings(start) {
   const PAGES = {
     lists: { title: 'Lists', icon: 'menu', body: () => h('div', null,
       h('div', { class: 'tgroup' },
-        screenSeg('today_on', 'Today', 'A Today screen with focus picks and what is due'),
-        screenSeg('focus_on', 'Focus', S.focusLimit > 0 ? `Pick up to ${S.focusLimit} tasks to focus on` : 'Pick tasks to focus on'),
-        seg('next', 'Show Next', onOff),
+        screenSeg('style', 'Style', 'Simple: lists and tasks only, no GTD screens', () => go('lists'), [['gtd', 'GTD'], ['simple', 'Simple']]),
+        !simple() && screenSeg('today_on', 'Today', 'A Today screen with focus picks and what is due'),
+        !simple() && screenSeg('focus_on', 'Focus', S.focusLimit > 0 ? `Pick up to ${S.focusLimit} tasks to focus on` : 'Pick tasks to focus on'),
+        !simple() && seg('next', 'Show Next', onOff),
         seg('projects', 'Show Projects', onOff),
-        seg('reference', 'Show Reference', onOff)),
-      h('p', { class: 'hint-txt', text: 'Today and Focus are saved with your account; the other screens on this device only.' }),
-      h('button', { type: 'button', class: 'btn', 'data-act': 'lists-wizard', text: 'Sort lists into projects and areas',
+        !simple() && seg('reference', 'Show Reference', onOff)),
+      h('p', { class: 'hint-txt', text: 'Style, Today and Focus are saved with your account; the other screens on this device only.' }),
+      !simple() && h('button', { type: 'button', class: 'btn', 'data-act': 'lists-wizard', text: 'Sort lists into projects and areas',
         onclick: () => { closeMenus(); clarify.openWizard(); } }),
-      h('p', { class: 'hint-txt', text: 'The one-time pass over your lists: make each a project, give its items an area, turn a Someday list into Someday tasks, or keep it as a shared list.' })) },
+      !simple() && h('p', { class: 'hint-txt', text: 'The one-time pass over your lists: make each a project, give its items an area, turn a Someday list into Someday tasks, or keep it as a shared list.' })) },
     items: { title: 'Items', icon: 'check', body: () => h('div', { class: 'tgroup' },
       seg('undoTick', 'Undo after ticking', onOff),
       seg('swipe', 'Swipe on items', [['menu', 'Done and quick menu'], ['tick', 'Done and delete']]),
@@ -2837,7 +2859,7 @@ function openSettings(start) {
     h('h2', { text: 'Settings' }),
     h('div', { class: 'me' }, h('span', { class: 'avatar', text: initials(S.user) }),
       h('div', null, h('b', { text: S.user?.display_name || S.user?.username || '' }), h('small', { text: S.user?.username || '' }))),
-    h('ul', { class: 'menu set-list' }, Object.entries(PAGES).filter(([key]) => key !== 'focus' || S.focusOn).map(([key, pg]) =>
+    h('ul', { class: 'menu set-list' }, Object.entries(PAGES).filter(([key]) => (key !== 'focus' || S.focusOn) && !(simple() && ['focus', 'areas', 'review'].includes(key))).map(([key, pg]) =>
       h('li', null, h('button', { type: 'button', class: 'menu-btn', 'data-page': key, onclick: () => go(key) },
         icon(pg.icon), h('span', { class: 'name', text: pg.title }),
         h('span', { class: 'sum', 'data-sum': key, text: settingsSummary[key]?.() ?? '' }), icon('right', 'go'))))),
@@ -2985,8 +3007,9 @@ async function refreshMe() {
     const fresh = Array.isArray(S.user.areas) && JSON.stringify(S.user.areas) !== JSON.stringify(S.areas);
     if (fresh) S.areas = S.user.areas;
     const scr = { focus_on: S.user.focus_on === true, today_on: S.user.today_on === true };
-    const screens = scr.focus_on !== S.focusOn || scr.today_on !== S.todayOn;
-    if (screens) { S.focusOn = scr.focus_on; S.todayOn = scr.today_on; }
+    scr.style = S.user.style === 'simple' ? 'simple' : 'gtd';
+    const screens = scr.focus_on !== S.focusOn || scr.today_on !== S.todayOn || scr.style !== S.style;
+    if (screens) { S.focusOn = scr.focus_on; S.todayOn = scr.today_on; S.style = scr.style; }
     await tx(['kv'], 'readwrite', (st) => { st.kv.put(S.user, 'user'); if (fresh) st.kv.put(S.areas, 'areas'); if (screens) st.kv.put(scr, 'screens'); }, true);
     if (fresh || screens) render();
   } catch { /* offline or logged out: keep what we have */ }
@@ -3684,7 +3707,7 @@ const review = initReview({ $, h, fill, S, icon, commit, toast, api, kvSet, open
   stateOf, taskItem, parentOf, kidsMap, visibleLists, dayYmd, dueInfo, colorOf, areaName, focusItems, focusChanges, stateFields, advanceFields, nextTs,
   waitingItems, inboxId: () => inbox()?.id, inboxCount: () => clarify.inboxItems().length, openClarify: () => clarify.open(),
   openProject: (id) => switchList(PROJECT_PREFIX + id, 1), freshKids: () => { KIDS = kidsMap(); } });
-initKeys({ $, h, fill, S, openReview: () => { if (S.review?.review_enabled !== false) review.open(); }, openSearch, openMenu, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet,
+initKeys({ $, h, fill, S, openReview: () => { if (S.review?.review_enabled !== false && !simple()) review.open(); }, openSearch, openMenu, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet,
   moveItem: (id) => { const i = S.items.get(id); if (i) moveSheet([i]); },
   projectItem: (id) => { const i = S.items.get(id); if (i) projectSheet([i]); },
   taskMenu: (id, x, y, opts) => openTaskMenu(id, x, y, opts), stateKey, expandKey, addSubKey: startAddSub });
@@ -3801,7 +3824,7 @@ $('#items').addEventListener('focusout', (e) => {
 
 /** True when a swipe to the left on this row opens the quick menu (open task, default swipe mode); otherwise it deletes. */
 function quickSwipe(i, l) {
-  return PREFS.swipe !== 'tick' && l?.kind === 'tasks' && !i.done && !!taskItem(i);
+  return PREFS.swipe !== 'tick' && !simple() && l?.kind === 'tasks' && !i.done && !!taskItem(i);
 }
 
 /** The quick menu of a row swiped to the left: Someday, Waiting for, Move to project, Date, Delete. */
@@ -4034,8 +4057,11 @@ async function boot() {
     history.replaceState(null, '', location.pathname);
   }
   if (wanted) { S.current = wanted === 'inbox' ? inbox()?.id || S.current : wanted; if (location.hash) history.replaceState(null, '', location.pathname + location.search); }
+  // Simple style opens on the start list, unless a link says otherwise.
+  if (simple() && !wanted && !['list', 'open', 'text', 'title', 'url', 'item'].some((k) => q.has(k))) S.current = null;
   if (!S.token) { showLogin(S.user ? 'Your session ended. Log in again; unsynced changes are kept.' : ''); return; }
   render();
+  needTasksList();
   updateDock();
   if (q.has('item')) {
     // A reminder notification was tapped: show that task. Drop ?item= so a reload or reopen does not show it again.

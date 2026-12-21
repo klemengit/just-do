@@ -28,6 +28,18 @@ Next (and Today, if you switched it on), check it in the weekly review.
 
 States are shared with list members.
 
+## Style
+
+The user setting `style` is `gtd` (default) or `simple`, in Settings, Lists.
+Simple is for people who only keep lists: the sidebar shows Inbox, Tasks (the
+private Tasks list as one plain list), Projects and the lists; the phone bar
+is Inbox, the pinned list, Tasks, Projects, Lists. The app opens on the pinned
+list, or on Lists when none is pinned. Hidden: Next with Waiting and Someday,
+Clarify, the weekly review, Focus, Today (whatever their settings say), the
+Waiting and Later actions in menus, editor and keys, and the area switch. A
+saved screen or link to a hidden screen opens the start screen. Nothing is
+changed in the data; switching back to GTD shows everything again.
+
 ## Focus
 
 Focus and Today are optional. Each is a per-user setting in Settings, Lists

@@ -94,6 +94,7 @@ export function initReview(ctx) {
   function check() {
     paintBadge();
     flush();
+    if (S.style === 'simple') return;
     const rv = S.review;
     const now = Date.now();
     const slot = dueSlot(rv, now);

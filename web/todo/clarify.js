@@ -65,7 +65,7 @@ export function initClarify(ctx) {
   /** The bar above the Inbox: "Clarify (n)". Null when there is nothing to clarify. */
   function inboxBar() {
     const n = inboxItems().length;
-    if (!n) return null;
+    if (!n || S.style === 'simple') return null;
     return h('div', { class: 'cl-bar', 'data-k': 'clarify-bar' },
       h('button', { type: 'button', class: 'btn primary cl-start', 'data-act': 'clarify', text: `Clarify (${n})` }),
       h('span', { class: 'hint-txt', text: 'Decide what each item is, one at a time.' }));
