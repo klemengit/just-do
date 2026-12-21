@@ -460,6 +460,13 @@ a.menu-btn { color: inherit; text-decoration: none; }
 .toast span { min-width: 0; max-width: min(60ch, calc(100vw - 150px)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .toast button { flex: none; }
 
+/* ---------- new version: reload (a service worker took over this page; stays until tapped) ---------- */
+.new-version {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 15; flex: none; width: max-content; max-width: calc(100% - 32px);
+  bottom: calc(env(safe-area-inset-bottom) + 206px); min-height: 40px; padding: 0 18px; border-radius: 999px; box-shadow: var(--shadow-3);
+}
+@media (min-width: 900px) { .new-version { left: 140px; bottom: 72px; } }  /* in the sidebar, above its last row */
+
 /* ---------- motion ---------- */
 @keyframes spin { to { transform: rotate(360deg); } }
 @keyframes fade { from { opacity: 0; } }

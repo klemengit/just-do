@@ -1,4 +1,5 @@
 // Natural-language date and time phrases for the add box (English, offline, local time zone).
+// Hours without am/pm and without a leading zero: 7 to 11 as written, 1 to 6 are the afternoon; "03:00", 0 and 12 to 23 are literal.
 // parseDate("Call mum tomorrow at 9", now) -> {start, end, phrase, due: "2026-11-17", remind: Date}
 
 const DAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
@@ -21,6 +22,10 @@ function dm(d, m, y, today) {
   return r;
 }
 
+/** True for an hour written without am/pm that can mean two times: no leading zero, 1 to 11 ("3", "11"; not "03", "0", "12"). */
+const amb = (hs) => /^(?:[1-9]|1[01])$/.test(hs);
+const pad2 = (n) => String(n).padStart(2, '0');
+
 /** Resolver for the range rule: {h, m, until: {h, m}, ampm, bare, prefixed}, or null when it is not a time range. */
 function rangeFn(m) {
   const [, pre, h1s, m1s, a1, h2s, m2s, a2] = m;
@@ -37,8 +42,11 @@ function rangeFn(m) {
     if (!ok) return null;
     s = to24(h1, ok[0]); e = to24(h2, ok[1]);
   } else {
-    if (h1 > 23 || h2 > 23 || h1 * 60 + mi1 >= h2 * 60 + mi2) return null;
+    if (h1 > 23 || h2 > 23) return null;
     s = h1; e = h2;
+    // no am/pm and no leading zero: 1 to 6 on the clock means the afternoon, and the end follows when it is ambiguous too
+    if (amb(h1s) && h1 <= 6 && amb(h2s)) { s += 12; e += 12; }
+    if (s * 60 + mi1 >= e * 60 + mi2) return null;
   }
   const bare = !any && m1s === undefined && m2s === undefined;
   return { h: s, m: mi1, until: { h: e, m: mi2 }, ampm: !!any, bare, prefixed: !!pre };
@@ -83,15 +91,16 @@ const RULES = [
     if (h < 1 || h > 12 || mi > 59) return null;
     return { h: (h % 12) + (m[3].toLowerCase() === 'p' ? 12 : 0), m: mi, ampm: true };
   } },
-  { re: new RegExp(`${N}(?:(?:at|@)\\s+)?(\\d{1,2}):(\\d{2})(?![\\w:])`, 'gi'), kind: 'time', fn: (m) =>
-    +m[1] > 23 || +m[2] > 59 ? null : { h: +m[1], m: +m[2] } },
-  { re: new RegExp(`${L}(?:at|@)\\s+(\\d{1,2})(?![\\w:.,/]|\\s*(?:st|nd|rd|th)\\b)`, 'gi'), kind: 'time', fn: (m) =>
-    +m[1] > 23 ? null : { h: +m[1], m: 0 } },
+  { re: new RegExp(`${N}(?:(?:at|@)\\s+)?(\\d{1,2}):(\\d{2})(?![\\w:])`, 'gid'), kind: 'time', fn: (m) =>
+    +m[1] > 23 || +m[2] > 59 ? null : { h: +m[1], m: +m[2], amb: amb(m[1]), tok: [m.indices[1][0], m.indices[2][1]] } },
+  { re: new RegExp(`${L}(?:at|@)\\s+(\\d{1,2})(?![\\w:.,/]|\\s*(?:st|nd|rd|th)\\b)`, 'gid'), kind: 'time', fn: (m) =>
+    +m[1] > 23 ? null : { h: +m[1], m: 0, amb: amb(m[1]), tok: [m.indices[1][0], m.indices[1][1]] } },
 ];
 
 const GAP = /^[\s,]*(?:on|at|@)?[\s,]*$/i;
 
-/** All date/time phrases in `text`, in order, each {start, end, phrase, due, remind, until} (until = range end Date or null). */
+/** All date/time phrases in `text`, in order, each {start, end, phrase, due, remind, until, alt} (until = range end Date or null; alt = the phrase
+ * with its hour rewritten as the other reading in 24-hour time, only for a single hour without am/pm, else null; altTime = just that time, "03:00"). */
 export function findDates(text, now = new Date()) {
   const ctx = { now, today: new Date(now.getFullYear(), now.getMonth(), now.getDate()), tonight: false };
   const parts = [];
@@ -117,25 +126,32 @@ export function findDates(text, now = new Date()) {
       take(b); end = b.end; i++;
     }
     if (time && time.v.bare && !time.v.prefixed && !date) continue; // "2-3 items", "page 5-6"
-    let due, remind = null, until = null;
-    const upto = (day, h) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), time.v.until.h + (h - time.v.h), time.v.until.m);
+    let due, remind = null, until = null, alt = null, altTime = null;
+    const tonight = !!date?.tonight;
+    let h = time ? time.v.h : 0;
+    if (time && time.v.amb && !tonight && h >= 1 && h <= 6) h += 12; // "at 3" is the afternoon
+    if (time && tonight && !time.v.ampm && h >= 1 && h < 12) h += 12;
+    const upto = (day) => new Date(day.getFullYear(), day.getMonth(), day.getDate(), time.v.until.h + (h - time.v.h), time.v.until.m);
     if (rel) { remind = rel.v; due = ymd(remind); }
     else if (date) {
       const d = date.v;
       due = ymd(d);
       if (time) {
-        let h = time.v.h;
-        if (date.tonight && !time.v.ampm && h >= 1 && h < 12) h += 12;
         remind = new Date(d.getFullYear(), d.getMonth(), d.getDate(), h, time.v.m);
-        if (time.v.until) until = upto(d, h);
+        if (time.v.until) until = upto(d);
       }
     } else {
-      let at = new Date(ctx.today.getFullYear(), ctx.today.getMonth(), ctx.today.getDate(), time.v.h, time.v.m);
-      if (at <= now) at = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1, time.v.h, time.v.m);
+      let at = new Date(ctx.today.getFullYear(), ctx.today.getMonth(), ctx.today.getDate(), h, time.v.m);
+      if (at <= now) at = new Date(at.getFullYear(), at.getMonth(), at.getDate() + 1, h, time.v.m);
       remind = at; due = ymd(at);
-      if (time.v.until) until = upto(at, time.v.h);
+      if (time.v.until) until = upto(at);
     }
-    out.push({ start: a.start, end, phrase: text.slice(a.start, end), due, remind, until });
+    if (time && time.v.amb && !tonight && !rel) {
+      const other = h === time.v.h ? h + 12 : time.v.h; // the reading that was not chosen, as explicit 24-hour time
+      altTime = `${pad2(other)}:${pad2(time.v.m)}`;
+      alt = `${text.slice(a.start, time.v.tok[0])}${altTime}${text.slice(time.v.tok[1], end)}`;
+    }
+    out.push({ start: a.start, end, phrase: text.slice(a.start, end), due, remind, until, alt, altTime });
   }
   return out;
 }

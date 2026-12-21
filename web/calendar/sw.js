@@ -6,7 +6,7 @@ const VERSION = '0.87.0';
 const SNOOZE_MIN = 10; // minutes the Snooze button postpones a reminder
 const CACHE = `cal-shell-v${VERSION}`;
 const SHELL = [
-  'index.html', 'errlog.js', 'cal.css', 'app.js', 'db.js', 'sync.js', 'expand.js', 'layout.js', 'drag.js', 'zoom.js', 'repeat.js', 'keys.js', 'search.js', 'pulldown.js', 'update.js', 'signin.js', 'devices.js', 'quickadd.js', '../todo/dates.js',
+  'index.html', 'errlog.js', 'cal.css', 'app.js', 'db.js', 'sync.js', 'expand.js', 'layout.js', 'drag.js', 'zoom.js', 'repeat.js', 'keys.js', 'search.js', 'pulldown.js', 'update.js', 'signin.js', 'devices.js', 'quickadd.js', '../todo/dates.js', '../todo/newver.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/badge-96.png', 'icons/icon-512.png', 'icons/maskable-192.png', 'icons/maskable-512.png',
 ];
 
@@ -43,7 +43,7 @@ self.addEventListener('fetch', (e) => {
   if (r.method !== 'GET' || url.origin !== location.origin) return;
   const scope = new URL(self.registration.scope).pathname;
   // API calls and anything outside the calendar (todo app, dev files under tests/): network.
-  const shared = url.pathname === new URL('../todo/dates.js', self.registration.scope).pathname; // parser shared with the todo app
+  const shared = ['dates.js', 'newver.js'].some((f) => url.pathname === new URL(`../todo/${f}`, self.registration.scope).pathname); // files shared with the todo app
   if (url.pathname.includes('/api/') || (!url.pathname.startsWith(scope) && !shared) || url.pathname.startsWith(scope + 'tests/')) return;
   e.respondWith((async () => {
     const c = await caches.open(CACHE);

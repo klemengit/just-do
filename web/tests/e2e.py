@@ -2984,6 +2984,7 @@ def main():
                     log = page.evaluate("JSON.parse(sessionStorage.getItem('uplog'))")
                     assert any(re.fullmatch(r"Downloading \d+/\d+", t) for t in log), f"no progress shown: {log}"
                     assert "zz-marker" in page.evaluate("caches.keys()"), "caches were wiped"
+                    expect(page.locator("#new-version")).to_have_count(0)  # the button started this change itself
                     page.click("#settings-btn")
                     page.click("#dlg-lists [data-act=settings]")
                     page.click("#dlg-sub [data-page=app]")
@@ -5389,6 +5390,169 @@ def main():
                     tctx.close()
 
             check("contexts: word suggestions on a phone (tap, nothing overflows)", sug_phone)
+
+            def sug_hour():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                local_hm = "(s) => { const d = new Date(s); return d.getHours() * 100 + d.getMinutes(); }"
+                try:
+                    sg_open(f"Sug {tag}")
+                    open_add(page)
+                    inp = page.locator("#add-input")
+                    row_ = page.locator("#sug .sug-b")
+                    # "at 3" is 15:00; the row offers 03:00 while the caret is at the end of the phrase
+                    page.keyboard.type(f"{tag} hour-a call Ana at 3")
+                    expect(row_).to_have_count(1)
+                    expect(row_.first.locator(".sug-n")).to_have_text("03:00")
+                    expect(row_.first.locator(".sug-k")).to_have_text("time")
+                    expect(row_.first).to_have_attribute("data-kind", "time")
+                    gtd_shot("hour-add.png")
+                    page.keyboard.press("Enter")  # Enter ignores the row
+                    wait_for(lambda: (sg_item(f"{tag} hour-a call Ana") or {}).get("remind_at"), what="reminder at 15:00")
+                    assert page.evaluate(local_hm, sg_item(f"{tag} hour-a call Ana")["remind_at"]) == 1500
+                    # more typing: the row goes away; Esc hides it
+                    open_add(page)
+                    page.keyboard.type(f"{tag} hour-b call Bob at 9")
+                    expect(row_.locator(".sug-n")).to_have_text("21:00")
+                    page.keyboard.type(" ")
+                    expect(row_).to_have_count(0)
+                    page.keyboard.press("Backspace")
+                    expect(row_).to_have_count(1)
+                    page.keyboard.press("Escape")
+                    expect(row_).to_have_count(0)
+                    expect(page.locator("#dlg-quick")).to_be_visible()
+                    page.keyboard.press("Backspace")
+                    page.keyboard.type("9")
+                    expect(row_).to_have_count(1)
+                    # Tab rewrites the text to the explicit hour; no row is offered for it
+                    page.keyboard.press("Tab")
+                    expect(inp).to_have_value(f"{tag} hour-b call Bob at 21:00")
+                    expect(inp).to_be_focused()
+                    expect(row_).to_have_count(0)
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: (sg_item(f"{tag} hour-b call Bob") or {}).get("remind_at"), what="reminder at 21:00")
+                    assert page.evaluate(local_hm, sg_item(f"{tag} hour-b call Bob")["remind_at"]) == 2100
+                    # the add box with "at 3" and Tab: 03:00
+                    open_add(page)
+                    page.keyboard.type(f"{tag} hour-c call Eva at 3")
+                    page.keyboard.press("Tab")
+                    expect(inp).to_have_value(f"{tag} hour-c call Eva at 03:00")
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: (sg_item(f"{tag} hour-c call Eva") or {}).get("remind_at"), what="reminder at 03:00")
+                    assert page.evaluate(local_hm, sg_item(f"{tag} hour-c call Eva")["remind_at"]) == 300
+                    # words next to a date phrase are still suggested ("at 3 hom": the row is for the word)
+                    open_add(page)
+                    page.keyboard.type(f"{tag} at 3 hom")
+                    expect(row_.first).to_contain_text("Home")
+                    page.keyboard.press("Escape")
+                    page.keyboard.press("Escape")
+                    # the task window: same row, same Tab
+                    sub_add(f"{tag} hour-d", list_id=sg["list"])
+                    gtd_reload()
+                    gtd_open(f"Sug {tag}")
+                    sheet = page.locator("#dlg-edit")
+                    ta = sheet.locator("textarea[name=text]")
+                    row(page, f"{tag} hour-d").locator("[data-act=edit]").click()
+                    expect(page.locator("#dlg-edit")).to_be_focused()
+                    sg_frames()
+                    page.keyboard.press("e")
+                    page.keyboard.type(" at 3")
+                    srow = sheet.locator(".sug-b")
+                    expect(srow).to_have_count(1)
+                    expect(srow.first.locator(".sug-n")).to_have_text("03:00")
+                    page.keyboard.press("Tab")
+                    expect(ta).to_have_value(f"{tag} hour-d at 03:00")
+                    expect(ta).to_be_focused()
+                    expect(sheet.locator(".sug")).to_be_hidden()
+                    sheet.locator("[data-act=save]").click()
+                    wait_for(lambda: (sg_item(f"{tag} hour-d") or {}).get("remind_at"), what="reminder at 03:00 from the task window")
+                    assert page.evaluate(local_hm, sg_item(f"{tag} hour-d")["remind_at"]) == 300
+                finally:
+                    page.evaluate("document.getElementById('dlg-quick')?.close()")
+                    page.keyboard.press("Escape")
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: word suggestions for an hour without am/pm", sug_hour)
+
+            def new_version_button():
+                # a page that had a controller at load: a new service worker taking over shows the button
+                shots = os.environ.get("GTD_SHOTS")
+
+                def shot(tp, name, scheme):
+                    if not shots:
+                        return
+                    os.makedirs(shots, exist_ok=True)
+                    tp.emulate_media(color_scheme=scheme)
+                    tp.wait_for_timeout(200)
+                    tp.screenshot(path=str(Path(shots) / name))
+                    tp.emulate_media(color_scheme="light")
+
+                def covers(tp):
+                    """Rectangles of the button and of the add box, tabs and header controls that it overlaps."""
+                    return tp.evaluate("""() => {
+                      const b = document.querySelector('#new-version').getBoundingClientRect();
+                      const hit = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.offsetParent !== null || getComputedStyle(e).position === 'fixed').filter((e) => {
+                        const r = e.getBoundingClientRect();
+                        return r.width && r.height && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top;
+                      }).map((e) => e.id || e.className);
+                      return hit('#add-form, #add-input, #add-open, #tabs, #tabs button, #title-btn, #mini, #side button');
+                    }""")
+
+                try:
+                    page.set_viewport_size({"width": 1280, "height": 800})
+                    gtd_reload()
+                    wait_for(lambda: page.evaluate("navigator.serviceWorker.controller !== null"), what="service worker controls the page")
+                    safe_reload(page)  # this load had a controller
+                    expect(page.locator("#add-open, #add-input").first).to_be_visible()
+                    expect(page.locator("#new-version")).to_have_count(0)
+                    page.evaluate("navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))")
+                    btn = page.locator("#new-version")
+                    expect(btn).to_be_visible()
+                    expect(btn).to_have_text("New version: reload")
+                    assert covers(page) == [], covers(page)
+                    shot(page, "newver-laptop-dark.png", "dark")
+                    shot(page, "newver-laptop-light.png", "light")
+                    # a second change does not add a second button; a modal dialog covers it and it is there afterwards
+                    page.evaluate("navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))")
+                    expect(btn).to_have_count(1)
+                    open_add(page)
+                    page.keyboard.press("Escape")
+                    page.evaluate("document.getElementById('dlg-quick')?.close()")
+                    expect(btn).to_be_visible()
+                    btn.click(timeout=3000)  # nothing in the way after the dialog
+                    # clicking reloads (and the new page starts without the button)
+                    page.wait_for_load_state("load")
+                    expect(page.locator("#new-version")).to_have_count(0)
+                    # 390 px
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    wait_for(lambda: page.evaluate("navigator.serviceWorker.controller !== null"), what="service worker controls the page")
+                    page.evaluate("navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))")
+                    expect(page.locator("#new-version")).to_be_visible()
+                    assert covers(page) == [], covers(page)
+                    box = page.locator("#new-version").bounding_box()
+                    assert box["x"] >= 0 and box["x"] + box["width"] <= 390, box
+                    shot(page, "newver-phone-dark.png", "dark")
+                    shot(page, "newver-phone-light.png", "light")
+                    page.evaluate("window.__keep = 1")
+                    page.locator("#new-version").click()
+                    wait_for(lambda: page.evaluate("window.__keep === undefined"), what="the button reloaded the page")
+                finally:
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+                # no controller at load (first visit, or no service worker): no button
+                tctx = p.chromium.launch_persistent_context(
+                    tempfile.mkdtemp(), headless=not a.headed, viewport={"width": 390, "height": 844}, service_workers="block")
+                try:
+                    tp = tctx.new_page()
+                    login(tp, base, a.user, a.password)
+                    tp.wait_for_timeout(500)
+                    assert tp.evaluate("navigator.serviceWorker.controller === null")
+                    tp.evaluate("navigator.serviceWorker.dispatchEvent(new Event('controllerchange'))")
+                    tp.wait_for_timeout(300)
+                    expect(tp.locator("#new-version")).to_have_count(0)
+                finally:
+                    tctx.close()
+
+            check("new version: a button shows when a new service worker takes over a controlled page, and reloads", new_version_button)
 
             def cx_hidden_and_phone():
                 try:

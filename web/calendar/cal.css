@@ -771,3 +771,10 @@ body[data-gd="create"], body[data-gd="create"] * { cursor: cell !important; }
 .dev-tag { font-style: normal; font-size: 11px; font-weight: 700; color: var(--ok); margin-left: 8px; }
 .dev-meta { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dev-row .link-btn { flex: none; }
+
+/* ---------- new version: reload (a service worker took over this page; stays until tapped) ---------- */
+.new-version {
+  position: fixed; left: 50%; transform: translateX(-50%); z-index: 15; flex: none; width: max-content; max-width: calc(100% - 32px);
+  bottom: calc(env(safe-area-inset-bottom) + 206px); min-height: 40px; padding: 0 18px; border-radius: 999px; box-shadow: var(--shadow-3);
+}
+@media (min-width: 900px) { .new-version { left: 136px; bottom: 144px; } }  /* in the sidebar, above its last rows */

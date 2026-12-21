@@ -134,6 +134,12 @@ the add box it shows as a chip you can clear before adding. A picked list or pro
 goes (a project makes it a step); the last pick wins. Suggestions need 2 letters, skip words inside a date or
 repeat phrase and links, and only offer what the list and the style allow (Simple style: lists and tags).
 
+An hour written without am/pm and without a leading zero (1 to 11: "at 3", "3:30", "from 3 to 5") is ambiguous.
+1 to 6 mean the afternoon ("at 3" is 15:00), 7 to 11 stay as written ("at 9" is 09:00); "03:00", "at 03", 0 and
+12 to 23 are literal. In a range the start hour decides and the end follows when it is ambiguous too. In task
+lists, when the caret is right after such a phrase, one button shows the other reading ("03:00", kind "time");
+Tab or a tap rewrites the phrase with that time in 24-hour form ("at 03:00"), Esc hides it, Enter ignores it.
+
 ## Projects and subtasks
 
 A project is a top-level item with `kind: "project"`. It has `name`, `goal`

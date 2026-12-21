@@ -5,6 +5,7 @@ import { syncNow, AuthError, apiUrl } from './sync.js';
 import { parseQuickAdd, matchStore, extractTags, normalizeTags, splitStores, joinStores, splitLinks } from './parse.js';
 import { suggest, wordAtCaret } from './suggest.js';
 import { parseDate } from './dates.js';
+import { newVersion } from './newver.js';
 import { nextOccurrence, firstOccurrence, findRepeat, parseRule, formatRule, describe as describeRepeat, WEEKDAYS } from './repeat.js';
 import { initKeys } from './keys.js';
 import { initReview } from './review.js';
@@ -557,16 +558,23 @@ function storeNames() {
 /**
  * Suggestions for the word being typed in a text field: a row of buttons under it. `opts.cands()` is what may be offered,
  * `opts.take(c, word)` sets the value and takes the word out, `opts.blocked()` lists date phrases (their words are left alone),
- * `opts.cls` styles the buttons. While the row shows: Tab takes the highlighted one, Up and Down move the highlight, Esc hides
+ * `opts.cls` styles the buttons. `opts.time()` gives the date match (or null) for the hour button: with the caret directly at the end of a match
+ * that has `alt` (an hour without am/pm), one button "03:00" (kind "time") rewrites the phrase to its explicit 24-hour text. While the row shows: Tab takes the highlighted one, Up and Down move the highlight, Esc hides
  * the row for this word. Call `update()` after the text or the caret changed and `key(e)` from the field's keydown.
  */
-function makeSuggest(field, row, { cands, take, blocked = () => [], cls }) {
+function makeSuggest(field, row, { cands, take, blocked = () => [], time = () => null, cls }) {
   let items = [], hi = 0, off = null, cur = null, sig = '', painted = '';
   const word = () => {
     if (document.activeElement !== field) return null;
     const w = wordAtCaret(field.value, field.selectionStart, field.selectionEnd);
     return w && !blocked().some((m) => m && m.start < w.end && m.end > w.start) ? w : null;
   };
+  /** The date match whose hour is ambiguous, when the caret is directly at its end; else null. */
+  function timeAt() {
+    const m = time();
+    if (!m?.alt || document.activeElement !== field || field.selectionStart !== field.selectionEnd || field.selectionStart !== m.end) return null;
+    return m;
+  }
   function paint() {
     const key = `${sig}#${hi}`;
     if (key === painted) return;
@@ -579,10 +587,11 @@ function makeSuggest(field, row, { cands, take, blocked = () => [], cls }) {
     if (b && row.scrollWidth > row.clientWidth) row.scrollLeft = Math.max(0, b.offsetLeft - 16);
   }
   function update() {
-    const w = word();
+    const tm = timeAt();
+    const w = tm ? { start: tm.start, end: tm.end, word: tm.phrase } : word();
     if (!w || off?.start !== w.start) off = null;
     cur = w;
-    items = w && !off ? suggest(w.word, cands()) : [];
+    items = w && !off ? (tm ? [{ kind: 'time', name: tm.altTime, alt: tm.alt }] : suggest(w.word, cands())) : [];
     const next = `${w?.start}:${items.map((c) => `${c.kind}:${c.name}`).join('|')}`;
     if (next !== sig) { sig = next; hi = 0; }
     paint();
@@ -591,7 +600,11 @@ function makeSuggest(field, row, { cands, take, blocked = () => [], cls }) {
     const c = items[k], w = cur;
     if (!c || !w) return;
     items = []; sig = '';
-    take(c, w);
+    if (c.kind === 'time') {  // text rewrite only: the date code reads the explicit hour on the next input event
+      field.value = field.value.slice(0, w.start) + c.alt + field.value.slice(w.end);
+      field.setSelectionRange(w.start + c.alt.length, w.start + c.alt.length);
+      field.dispatchEvent(new Event('input'));
+    } else take(c, w);
     field.focus({ preventScroll: true });
     update();
   }
@@ -2344,7 +2357,7 @@ function openItemSheet(i, isNew, opts = {}) {
       }
       return out;
     };
-    const sug = makeSuggest(textIn, sugRow, { cls: 'sp', cands: sheetCands, blocked: () => [st.match, st.rmatch],
+    const sug = makeSuggest(textIn, sugRow, { cls: 'sp', cands: sheetCands, blocked: () => [st.match, st.rmatch], time: () => st.match,
       take: (c, w) => {
         const r = swapWord(textIn.value, w, '');
         textIn.value = r.text;
@@ -3430,6 +3443,7 @@ async function showAppVersion() {
 
 let updating = false;
 let armTimer = null;
+newVersion.busy = () => updating;
 const sayUpdate = (t) => { const el = $('#app-version'); if (el) el.textContent = t; };
 
 /** Check for a new service worker, show download progress, reload once it has taken over. */
@@ -3888,7 +3902,7 @@ quickDlg.addEventListener('close', () => {
 });
 quickDlg.addEventListener('click', (e) => { if (e.target === quickDlg) quickDlg.close(); });
 $('#add-open').addEventListener('click', () => openAdd());
-addSug = makeSuggest(input, $('#sug'), { cls: 'chip', cands: addCands, take: takeAdd, blocked: () => [S.match, S.rmatch] });
+addSug = makeSuggest(input, $('#sug'), { cls: 'chip', cands: addCands, take: takeAdd, blocked: () => [S.match, S.rmatch], time: () => S.match });
 input.addEventListener('keydown', (e) => {
   if (addSug.key(e)) return;
   if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); addFromInput(); }

@@ -17,6 +17,14 @@ test('range: start to until', () => {
   assert.deepEqual([q.sd, q.stime, q.etime], ['2026-11-19', '09:30', '11:00']);
 });
 
+test('hour without am/pm: 1 to 6 is the afternoon', () => {
+  const p = planQuick('Dentist monday at 3', NOW);
+  assert.deepEqual([p.sd, p.stime, p.etime], ['2026-11-23', '15:00', '16:00']);
+  const q = planQuick('Dentist monday 5-6', NOW);
+  assert.deepEqual([q.stime, q.etime], ['17:00', '18:00']);
+  assert.equal(planQuick('Dentist monday at 03:00', NOW).stime, '03:00');
+});
+
 test('date only: all day', () => {
   const p = planQuick('Holiday 3 dec', NOW);
   assert.equal(p.allDay, true);

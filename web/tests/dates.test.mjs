@@ -122,5 +122,53 @@ none('Score 3-1');
 none('Buy 2 to 3 items');
 assert.equal(parseDate('Pages 21-22 nov', NOW).remind, null); n++; // date only, no time range
 
+// hours without am/pm: no leading zero, 1 to 11. 1 to 6 are the afternoon, 7 to 11 stay, the rest is literal
+t('x at 3', 'at 3', '2026-11-16', '15:00');
+t('x at 6', 'at 6', '2026-11-16', '18:00');
+t('x at 7', 'at 7', '2026-11-17', '07:00'); // 7:00 is past today: tomorrow
+t('x at 10', 'at 10', '2026-11-17', '10:00'); // 10:00 is past at 10:30
+t('x at 03', 'at 03', '2026-11-17', '03:00');
+t('x at 03:00', 'at 03:00', '2026-11-17', '03:00');
+t('x 3:30', '3:30', '2026-11-16', '15:30');
+t('x 03:30', '03:30', '2026-11-17', '03:30');
+t('x at 12', 'at 12', '2026-11-16', '12:00');
+t('x at 15', 'at 15', '2026-11-16', '15:00');
+t('x at 0', 'at 0', '2026-11-17', '00:00');
+t('x tomorrow at 3', 'tomorrow at 3', '2026-11-17', '15:00');
+t('x tomorrow at 03:00', 'tomorrow at 03:00', '2026-11-17', '03:00');
+t('x fri 5:15', 'fri 5:15', '2026-11-20', '17:15');
+t('x at 3pm', 'at 3pm', '2026-11-16', '15:00');
+t('x at 3am', 'at 3am', '2026-11-17', '03:00');
+t('x tonight at 3', 'tonight at 3', '2026-11-16', '15:00');
+t('x at 3 tomorrow', 'at 3 tomorrow', '2026-11-17', '15:00');
+// ranges: the start hour decides, the end follows when it is ambiguous too
+r('x from 3 to 5', 'from 3 to 5', '2026-11-16', '15:00', '17:00');
+r('x tomorrow 5-6', 'tomorrow 5-6', '2026-11-17', '17:00', '18:00');
+r('x tomorrow 5:00-6:30', 'tomorrow 5:00-6:30', '2026-11-17', '17:00', '18:30');
+r('x tomorrow 5-9', 'tomorrow 5-9', '2026-11-17', '17:00', '21:00');
+r('x tomorrow 9-11', 'tomorrow 9-11', '2026-11-17', '09:00', '11:00');
+r('x tomorrow 5-17', 'tomorrow 5-17', '2026-11-17', '05:00', '17:00'); // end is literal: nothing shifts
+r('x tomorrow 5-12', 'tomorrow 5-12', '2026-11-17', '05:00', '12:00');
+r('x tomorrow 05-6', 'tomorrow 05-6', '2026-11-17', '05:00', '06:00');
+r('x tomorrow 5-06', 'tomorrow 5-06', '2026-11-17', '05:00', '06:00');
+r('x tomorrow 5-6pm', 'tomorrow 5-6pm', '2026-11-17', '17:00', '18:00');
+// alt: the other reading as explicit 24-hour text, only for a single ambiguous hour
+const alt = (text) => parseDate(text, NOW)?.alt ?? null;
+assert.equal(alt('x at 3'), 'at 03:00'); n++;
+assert.equal(alt('x tomorrow at 9'), 'tomorrow at 21:00'); n++;
+assert.equal(alt('x 3:30'), '03:30'); n++;
+assert.equal(alt('x at 3 tomorrow'), 'at 03:00 tomorrow'); n++;
+assert.equal(alt('x tomorrow, 8:15'), 'tomorrow, 20:15'); n++;
+assert.equal(alt('x @ 10'), '@ 22:00'); n++;
+for (const a of ['at 03:00', 'at 3pm', 'at 15', 'tomorrow at 03:00', 'at 12', 'noon', 'tonight at 8', 'x tomorrow 5-6', 'tomorrow', 'in 2 hours']) assert.equal(alt(`x ${a}`), null, a), n++;
+// the alt text parses to the other time and has no alt itself
+for (const [text, other] of [['x at 3', '03:00'], ['x tomorrow at 9', '21:00'], ['x 3:30', '03:30'], ['x fri 11:15', '23:15']]) {
+  const m = parseDate(text, NOW), m2 = parseDate(text.slice(0, m.start) + m.alt + text.slice(m.end), NOW);
+  assert.equal(hm(m2.remind), other, text);
+  assert.equal(m2.alt, null, text);
+  assert.notEqual(hm(m.remind), hm(m2.remind), text);
+  n++;
+}
+
 assert.equal(ymd(NOW), '2026-11-16'); n++;
 console.log(`dates: ${n} checks passed`);

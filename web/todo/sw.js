@@ -6,7 +6,7 @@ import { nextOccurrence } from './repeat.js';
 const VERSION = '0.87.0';
 const CACHE = `todo-app-v${VERSION}`;
 const SHELL = [
-  'index.html', 'errlog.js', 'style.css', 'app.js', 'db.js', 'sync.js', 'parse.js', 'suggest.js', 'dates.js', 'repeat.js', 'signin.js', 'devices.js', 'keys.js', 'live.js', 'menu.js', 'search.js', 'trash.js', 'review.js', 'projects.js', 'clarify.js',
+  'index.html', 'errlog.js', 'style.css', 'app.js', 'db.js', 'sync.js', 'parse.js', 'suggest.js', 'dates.js', 'repeat.js', 'signin.js', 'devices.js', 'keys.js', 'live.js', 'menu.js', 'search.js', 'trash.js', 'review.js', 'projects.js', 'clarify.js', 'newver.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/badge-96.png', 'icons/icon-512.png',
 ];
 

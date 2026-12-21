@@ -1,6 +1,8 @@
 // "Update app" button, same behaviour as the todo app's: check for a new service worker, show download
 // progress, reload once the new one has taken over; fall back to a hard reset (service worker + caches
 // dropped, IndexedDB kept) if nothing happens for 20 s.
+import { newVersion } from '../todo/newver.js';
+
 const $ = (s) => document.querySelector(s);
 
 /**
@@ -11,6 +13,7 @@ const $ = (s) => document.querySelector(s);
  */
 export function setupUpdate(prefix, h, icon) {
   let updating = false, armTimer = null;
+  newVersion.busy = () => updating;
   const say = (t) => { const el = $('#app-version'); if (el) el.textContent = t; };
 
   async function showVersion() {
