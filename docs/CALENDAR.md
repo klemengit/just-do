@@ -135,7 +135,7 @@ Outlook and the feed updates. No Outlook login or API is used.
   `writable` stays false and the server still rejects writes to the calendar.
 - Repeat, reminder and "send by" are hidden for such a calendar. The calendar is never the default
   unless it was the last one picked. Existing events cannot be moved into it.
-- Event details of a feed event show a link "Open Outlook" (`https://outlook.office.com/calendar/`).
+- Event details of a feed event show a link "Open Outlook" to the day of the event (`https://outlook.office.com/calendar/view/day/2026/12/21`); key `o`. Without an open event, `o` opens the shown day. The event itself cannot be linked: Outlook needs its own item id, which the feed does not have.
 
 ## Writing to Google and CalDAV
 

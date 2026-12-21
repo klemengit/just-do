@@ -10,7 +10,7 @@ import { parseDate, searchEvents } from './search.js';
 import { initPullDown } from './pulldown.js';
 import { setupUpdate } from './update.js';
 import { planQuick, describePlan, planToState } from './quickadd.js';
-import { outlookUrl, OUTLOOK_CALENDAR } from './outlook.js';
+import { outlookUrl, outlookDay } from './outlook.js';
 import { createRange, moveRange, resizeEnd, shiftTimed } from './drag.js';
 import { clampH, defaultH, fitH, zoomAt, hourStep, wheelScale } from './zoom.js';
 import { awaitApproval, declined } from './signin.js';
@@ -921,7 +921,7 @@ function openEvent(x) {
         h('button', { type: 'button', class: 'btn', onclick: () => askDelete(x) }, icon('trash'), 'Delete'),
         h('button', { type: 'button', class: 'btn primary', onclick: () => { closeSheet('#dlg-event'); openEdit({ inst: x }); } }, icon('edit'), 'Edit'))
       : h('p', { class: 'ro-note' }, `Read-only${c && KIND[c.kind] ? `: synced from ${KIND[c.kind]}` : ''}.`,
-        outlookCal(c) && [' ', h('a', { href: OUTLOOK_CALENDAR, target: '_blank', rel: 'noopener noreferrer', text: 'Open Outlook' })])));
+        outlookCal(c) && [' ', h('a', { href: outlookDay(x.startDate), target: '_blank', rel: 'noopener noreferrer', 'data-outlook': '', title: 'Opens this day in Outlook (o)', text: 'Open Outlook' })])));
 }
 
 // ---------- search ----------
@@ -1983,7 +1983,8 @@ $('#view-btn').addEventListener('click', openViewMenu);
 $('#views').addEventListener('click', (e) => { const b = e.target.closest('[data-view]'); if (b) setView(b.dataset.view); });
 $('#title').parentElement.addEventListener('click', () => { if (S.view !== 'month') setView('month'); });
 
-const keys = initKeys({ h, fill, openSheet, go, setView, goToday, newEvent: () => openEdit({}), quickAdd: () => openQuick(), search: () => openSearch(), VIEWS });
+const keys = initKeys({ h, fill, openSheet, go, setView, goToday, newEvent: () => openEdit({}), quickAdd: () => openQuick(), search: () => openSearch(), VIEWS,
+  openOutlook: () => { if (!liveCals().some(outlookCal)) return false; window.open(outlookDay(S.date), '_blank', 'noopener'); return true; } });
 
 let resizeT = 0;
 addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(render, 150); });

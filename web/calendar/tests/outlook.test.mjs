@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { outlookUrl } from '../outlook.js';
+import { outlookUrl, outlookDay } from '../outlook.js';
 
 const B = 'https://outlook.office.com/calendar/0/deeplink/compose?';
 
@@ -40,4 +40,9 @@ test('special characters are encoded', () => {
   assert.ok(u.includes('subject=%C4%8C%C5%A1%C5%BE%20%26%20a%2Bb%20%231'));
   assert.ok(u.includes('body=line1%0Aline2%20%3D%20x'));
   assert.equal(u.split('#').length, 1);
+});
+
+test('day link: no zero padding', () => {
+  assert.equal(outlookDay('2026-12-21'), 'https://outlook.office.com/calendar/view/day/2026/12/21');
+  assert.equal(outlookDay('2027-01-05'), 'https://outlook.office.com/calendar/view/day/2027/1/5');
 });

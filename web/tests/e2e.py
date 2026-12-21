@@ -5914,14 +5914,14 @@ def main():
                     assert len(hits) == 1, hits
                     pl.fill("#dlg-edit input[name=ed]", "2026-12-23")
                     pl.press("#dlg-edit input[name=title]", "Enter")
-                    wait_for(lambda: len(hits) == 2, what="second Outlook tab")
+                    wait_for(lambda: pl.wait_for_timeout(50) or len(hits) == 2, what="second Outlook tab")
                     assert "subject=Second" in hits[1], hits[1]
                     # Quick add goes the same way.
                     pl.evaluate("__cal.openQuick()")
                     expect(pl.locator("#dlg-quick .sh-go")).to_have_text("Open in Outlook")
                     pl.fill("#dlg-quick input[name=quick]", "Dentist tomorrow 5pm")
                     pl.press("#dlg-quick input[name=quick]", "Enter")
-                    wait_for(lambda: len(hits) == 3, what="third Outlook tab")
+                    wait_for(lambda: pl.wait_for_timeout(50) or len(hits) == 3, what="third Outlook tab")
                     assert "subject=Dentist&" in hits[2] and "T17:00:00" in hits[2], hits[2]
                     # Details of an event in the feed: read-only note and the Outlook link.
                     pl.evaluate("""() => { const c = [...__cal.S.cals.values()].find(c => c.create_in === 'outlook'); const d = new Date().toISOString().slice(0, 10);
@@ -5931,7 +5931,17 @@ def main():
                         __cal.openEvent(__cal.instances(d, 1).find((x) => x.ev.id === 'x1')); }""")
                     link = pl.locator("#dlg-event .ro-note a")
                     expect(link).to_have_text("Open Outlook")
-                    assert link.get_attribute("href") == "https://outlook.office.com/calendar/" and "noopener" in link.get_attribute("rel")
+                    day = pl.evaluate("(() => { const d = new Date().toISOString().slice(0, 10); return d.split('-').map(Number).join('/'); })()")
+                    url = f"https://outlook.office.com/calendar/view/day/{day}"
+                    assert link.get_attribute("href") == url and "noopener" in link.get_attribute("rel")
+                    pl.keyboard.press("o")
+                    wait_for(lambda: pl.wait_for_timeout(50) or len(hits) == 4, what="o opens the day of the event")
+                    assert hits[3] == url, hits[3]
+                    pl.keyboard.press("Escape")
+                    expect(pl.locator("#dlg-event")).not_to_be_visible()
+                    pl.keyboard.press("o")
+                    wait_for(lambda: pl.wait_for_timeout(50) or len(hits) == 5, what="o opens the shown day")
+                    assert "/calendar/view/day/" in hits[4], hits[4]
                 finally:
                     ctx5.close()
                     srv.shutdown()

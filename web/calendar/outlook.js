@@ -1,6 +1,5 @@
 // "Open in Outlook": the Outlook on the web compose link for a new event. Pure functions, no network.
 export const OUTLOOK_COMPOSE = 'https://outlook.office.com/calendar/0/deeplink/compose';
-export const OUTLOOK_CALENDAR = 'https://outlook.office.com/calendar/';
 
 const DATE_KEYS = new Set(['startdt', 'enddt']); // digits, '-' and ':' only: sent as they are
 const pad = (n) => String(n).padStart(2, '0');
@@ -10,6 +9,14 @@ function nextDay(ymd) {
   const [y, m, d] = ymd.split('-').map(Number);
   const t = new Date(Date.UTC(y, m - 1, d + 1));
   return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+}
+
+/**
+ * Link to `ymd` in Outlook's day view. One event can't be linked: that needs Outlook's own item id, which
+ * an ICS feed does not have.
+ */
+export function outlookDay(ymd) {
+  return `https://outlook.office.com/calendar/view/day/${ymd.split('-').map(Number).join('/')}`;
 }
 
 /**
