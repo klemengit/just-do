@@ -38,7 +38,7 @@ user:   { id:int, username:str, display_name:str }
         style:"gtd"|"simple" = the app style, default "gtd",
         review_enabled:bool, review_day:int 0..6, review_time:"HH:MM", last_review_at:int|null, review_snoozed_until:int|null
         = weekly review settings, see "Weekly review"; tasks_id:uuid|null, lists_wizard_at:int|null, see "Tasks list";
-        areas:[{key:str, name:str}], see "Areas")
+        areas:[{key:str, name:str}], see "Areas", contexts:[{key:str, name:str}], see "Contexts")
 list:   { id:uuid, name:str, kind:"tasks"|"shopping", color:int 0..7|null, checklist:bool, position:float,
           deleted:bool, deleted_at:int|null, members:[user_id,...], rev:int,
           pinned:bool, pin_pos:float|null }   (pinned, pin_pos: the caller's own, see "Pinned lists")
@@ -47,7 +47,7 @@ item:   { id:uuid, list_id:uuid, text:str, store:str|null, tags:[str]|null, note
           remind_at:"YYYY-MM-DDTHH:MM:SSZ"|null, remind_email:bool, repeat:str|null,
           state:"normal"|"waiting"|"later", waiting_for:str|null, state_date:"YYYY-MM-DD"|null,
           parent_id:uuid|null, kind:"task"|"project"|"reference", name:str|null, goal:str|null,
-          parallel:bool, area:str|null, suggestion:object|null, position:float,
+          parallel:bool, area:str|null, context:str|null, suggestion:object|null, position:float,
           deleted:bool, deleted_at:int|null, created_by:int, created_at:int, touched_at:int, woke_at:int|null, rev:int }
 ```
 
@@ -190,6 +190,8 @@ Any review setting wakes the owner's live stream.
 `areas`: the user's GTD areas, a list of `{ "key": str, "name": str }` (see "Areas"); `null` goes back to the
 defaults. At most 20; keys 1 to 40 characters and unique (case-insensitive); names 1 to 40 characters (spaces
 are trimmed and collapsed). Anything else: `422`. Wakes the owner's live stream.
+`contexts`: the user's places, same shape and limits as `areas` (see "Contexts"); `null` or `[]` clears them (the
+default is `[]`).
 `null` or `""` clears the address. Changing the address (also clearing it) needs the current
 password as `"password"` in the same body, else `403`; guesses count against the login limits.
 The address is checked lightly (one `@`, a dot in the domain, no spaces). Invalid: `422`.
@@ -296,7 +298,7 @@ Response:
   ever sent. `focus_limit`: the caller's Focus limit, sent on every pull. `screens`: `{ focus_on, today_on, style }`, also on every pull. `review`: the caller's five weekly
   review settings (`review_enabled`, `review_day`, `review_time`, `last_review_at`, `review_snoozed_until`), also
   on every pull, so all devices know when the last review was done. `tasks_id` and `lists_wizard_at`: see
-  "Tasks list", also on every pull. `areas`: the caller's areas (see "Areas"), on every pull.
+  "Tasks list", also on every pull. `areas`: the caller's areas (see "Areas"), on every pull. `contexts`: the caller's contexts (see "Contexts"), on every pull.
 - With `pull: false` the response has only `cursor` and `rejected`.
 
 ### Focus
@@ -328,6 +330,13 @@ with `PATCH /api/me`. Until the user changes it, it is the default `[{"key": "wo
 it against the list. Renaming an area keeps its key. Removing an area does not touch items: they keep the old
 key, and clients show them only under "All" (adding an area with that key again brings them back). Clients
 filter by area on their own; the server does not.
+
+### Contexts
+Each user has a list of contexts (places such as Office or Home), `contexts: [{key, name}]`, in `/api/me`, every sync
+pull, and settable with `PATCH /api/me`. The default is `[]`, so the feature is invisible until set. Limits as for
+areas; names may be any UTF-8 text. An item's `context` is a key or `null` (up to 40 chars; settable in
+`POST` and `PATCH /api/items`, and in sync); the server does not check it against the list. A step has its own
+context and does not follow its project. Removing a context leaves the key on items. Clients filter on their own.
 
 ### Suggestions
 `suggestion` on an item is `null` or a Clarify suggestion: `{kind, text?, state?, who?, area?, project_id?, first?,
@@ -416,6 +425,7 @@ or deleted record, `422` = invalid value.
 
 ### `GET /api/lists/{id}/items?done=false|true|all&state=normal|waiting|later|all`
 Items of a list, not deleted, sorted by `position`. `done` and `state` default to `all`.
+`context=<key>` keeps only items with that context, `context=` (empty) only items with none.
 Response `[item, ...]`, each with `focus: bool` (the caller's own Focus flag). A project also has
 `subtasks_open` and `subtasks_total` (counts of its subtasks, whatever the filters).
 

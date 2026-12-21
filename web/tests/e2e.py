@@ -4911,6 +4911,173 @@ def main():
 
             check("simple style: bar, opens on the pinned list, hidden screens, add in lists, back to GTD", simple_style)
 
+            # ----- Contexts (places) -----
+            cx = {}
+            CX = [{"key": "office", "name": "Office"}, {"key": "ratece", "name": "Rateče"}, {"key": "home", "name": "Home"}]
+
+            def cx_srv(text):
+                return next((i for i in api.items() if i["text"] == text and not i["deleted"]), None)
+
+            def cx_rows(text):
+                return page.locator("#items .row .t", has_text=text)
+
+            def cx_pick(k):
+                page.click(f"#items .ctx-sw [data-ctx='{k}']")
+                expect(page.locator(f"#items .ctx-sw [data-ctx='{k}']")).to_have_attribute("aria-pressed", "true")
+
+            def cx_settings():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    api.c.patch("/api/me", json={"contexts": None, "areas": None}).raise_for_status()
+                    t = cx["tasks"] = api.c.post("/api/me/tasks").json()["id"]
+                    gtd_reload()
+                    gtd_open("Next actions")
+                    expect(page.locator("#items .ctx-sw")).to_have_count(0)  # no contexts: nothing to see
+                    open_menu(page)
+                    page.click("#dlg-lists [data-act=settings]")
+                    expect(page.locator("#dlg-sub [data-sum=contexts]")).to_have_text("None")
+                    page.click("#dlg-sub [data-page=contexts]")
+                    form = page.locator("#dlg-sub [data-form=contexts]")
+                    for name in ("Home", "Rateče", "Office"):
+                        form.locator("input[name=context-new]").fill(name)
+                        form.locator("input[name=context-new]").press("Enter")
+                    expect(form.locator("input[name=context-name]")).to_have_count(3)
+                    gtd_shot("ctx-settings.png")
+                    form.locator(".area-row[data-key=office] [data-act=context-up]").click()
+                    form.locator(".area-row[data-key=office] [data-act=context-up]").click()
+                    form.locator("button[type=submit]").click()
+                    expect(form.locator("[data-msg=contexts]")).to_contain_text("Saved")
+                    got = api.c.get("/api/me").json()["contexts"]
+                    assert [c["name"] for c in got] == ["Office", "Home", "Rate\u010de"], got
+                    api.c.patch("/api/me", json={"contexts": CX}).raise_for_status()
+                    esc_all(page)
+                finally:
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: Settings adds, reorders and saves places (UTF-8 names); no chips without any", cx_settings)
+
+            def cx_next():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    t = cx["tasks"]
+                    sub_add(f"cx-office {tag}", list_id=t, context="office", area="work")
+                    sub_add(f"cx-office-p {tag}", list_id=t, context="office", area="personal")
+                    sub_add(f"cx-home {tag}", list_id=t, context="home", area="work")
+                    sub_add(f"cx-any {tag}", list_id=t, area="work")
+                    cx["proj"] = sub_add(f"cx-proj {tag}", list_id=t, kind="project", name=f"cx-proj {tag}", area="work")
+                    sub_add(f"cx-step {tag}", cx["proj"], list_id=t, context="ratece")  # a step has its own place
+                    api.c.patch("/api/me", json={"contexts": CX, "areas": None}).raise_for_status()
+                    gtd_reload()
+                    gtd_open("Next actions")
+                    expect(page.locator("#items .ctx-sw .asw-b")).to_have_text(["All", "Office", "Rateče", "Home"])
+                    for x in ("office", "office-p", "home", "any", "step"):
+                        expect(cx_rows(f"cx-{x} {tag}")).to_have_count(1)
+                    expect(row(page, f"cx-office {tag}").locator(".ctx-tag")).to_have_text("Office")
+                    expect(row(page, f"cx-any {tag}").locator(".ctx-tag")).to_have_count(0)
+                    gtd_shot("ctx-next-desktop.png")
+                    cx_pick("office")
+                    for x, n in (("office", 1), ("office-p", 1), ("any", 1), ("home", 0), ("step", 0)):
+                        expect(cx_rows(f"cx-{x} {tag}")).to_have_count(n)
+                    expect(row(page, f"cx-office {tag}").locator(".ctx-tag")).to_have_count(0)  # the chip says it
+                    cx_pick("ratece")
+                    expect(cx_rows(f"cx-step {tag}")).to_have_count(1)
+                    expect(cx_rows(f"cx-office {tag}")).to_have_count(0)
+                    # it is remembered on this device and combines with the area switch
+                    gtd_reload()
+                    gtd_open("Next actions")
+                    expect(page.locator("#items .ctx-sw [data-ctx=ratece]")).to_have_attribute("aria-pressed", "true")
+                    cx_pick("office")
+                    page.click("#side-areas [data-scope='personal']")
+                    expect(cx_rows(f"cx-office-p {tag}")).to_have_count(1)
+                    expect(cx_rows(f"cx-office {tag}")).to_have_count(0)
+                    expect(cx_rows(f"cx-any {tag}")).to_have_count(0)
+                    page.click("#side-areas [data-scope='']")
+                    cx_pick("")
+                    # Waiting and Someday have no chips
+                    page.locator(".ntab[data-ntab=waiting]").click()
+                    expect(page.locator("#items .ctx-sw")).to_have_count(0)
+                    gtd_open("Next actions")
+                finally:
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: Next chips show a place plus anywhere items; remembered; combine with the area switch", cx_next)
+
+            def cx_set():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    gtd_open("Next actions")
+                    # editor: chip with key c
+                    row(page, f"cx-any {tag}").locator("[data-act=edit]").click()
+                    sheet = page.locator("#dlg-edit")
+                    expect(sheet).to_be_visible()
+                    sheet.locator("[data-chip=context]").click()
+                    sheet.locator("[data-pick='context:home']").click()
+                    expect(sheet.locator("[data-chip=context] .sc-label")).to_have_text("Home")
+                    sheet.locator("[data-act=save]").click()
+                    wait_for(lambda: cx_srv(f"cx-any {tag}")["context"] == "home", what="context set in the editor")
+                    row(page, f"cx-any {tag}").locator("[data-act=edit]").click()
+                    sheet.focus()
+                    page.keyboard.press("c")  # the key opens the picks
+                    expect(sheet.locator("[data-pick='context-none']")).to_be_visible()
+                    sheet.locator("[data-pick='context-none']").click()
+                    sheet.locator("[data-act=save]").click()
+                    wait_for(lambda: not cx_srv(f"cx-any {tag}").get("context"), what="context cleared in the editor")
+                    # right-click menu, with the key c
+                    row(page, f"cx-any {tag}").locator(".t").click(button="right")
+                    page.locator(".ctxm-item", has_text="Context").click()
+                    page.locator(".ctxm-item", has_text="Rateče").click()
+                    wait_for(lambda: cx_srv(f"cx-any {tag}")["context"] == "ratece", what="context set from the menu")
+                    # Clarify
+                    me = cl_me()
+                    sub_add(f"cx-inbox {tag}", list_id=me["inbox_id"])
+                    gtd_open("Inbox")
+                    page.locator("[data-act=clarify]").click()
+                    dlg = cl_dlg()
+                    expect(dlg).to_be_visible()
+                    for _ in range(15):
+                        if dlg.locator(".cl-item .cl-t").inner_text() == f"cx-inbox {tag}":
+                            break
+                        dlg.locator("[data-act=cl-skip]").click()
+                        page.wait_for_timeout(150)
+                    page.keyboard.press("2")
+                    dlg.locator("[data-ctx=ratece]").click()
+                    expect(dlg.locator("[data-ctx=ratece]")).to_have_attribute("aria-pressed", "true")
+                    page.keyboard.press("Enter")
+                    wait_for(lambda: cx_srv(f"cx-inbox {tag}")["context"] == "ratece", what="context set in Clarify")
+                    esc_all(page)
+                    # a removed place keeps its key on the items and shows under All only
+                    api.c.patch("/api/me", json={"contexts": [c for c in CX if c["key"] != "ratece"]}).raise_for_status()
+                    assert cx_srv(f"cx-any {tag}")["context"] == "ratece"
+                    api.c.patch("/api/me", json={"contexts": CX}).raise_for_status()
+                finally:
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: set in the editor (key c), the right-click menu and Clarify", cx_set)
+
+            def cx_hidden_and_phone():
+                try:
+                    page.set_viewport_size({"width": 390, "height": 844})
+                    gtd_reload()
+                    page.locator("#tabs [data-tab=next]").click()
+                    expect(page.locator("#items .ctx-sw .asw-b")).to_have_count(4)
+                    gtd_shot("ctx-next-phone.png")
+                    # Simple style: no chips, no label, no Settings page
+                    api.c.patch("/api/me", json={"style": "simple"}).raise_for_status()
+                    safe_reload(page)
+                    page.set_viewport_size({"width": 1280, "height": 800})
+                    expect(page.locator(".ctx-sw")).to_have_count(0)
+                    expect(page.locator(".ctx-tag")).to_have_count(0)
+                    open_menu(page)
+                    page.click("#dlg-lists [data-act=settings]")
+                    expect(page.locator("#dlg-sub [data-page=contexts]")).to_have_count(0)
+                    esc_all(page)
+                finally:
+                    api.c.patch("/api/me", json={"style": "gtd", "contexts": None}).raise_for_status()
+                    safe_reload(page)
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: phone layout; hidden in Simple style", cx_hidden_and_phone)
+
             # ----- Phone layout -----
             ph = {}
 

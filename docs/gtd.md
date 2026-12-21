@@ -107,6 +107,19 @@ device. A switch is hidden when there are no areas.
 - Removing an area leaves the key on its items; they show under All only.
   Adding the same name again brings them back.
 
+## Contexts
+
+Contexts are places where a task can be done (for example Office, Rateče, Home). They are a user setting
+(`contexts: [{key, name}]`), empty until set in Settings > Contexts, where you add, rename, remove and reorder
+them. With none, and in Simple style, nothing about them shows.
+
+- An item has at most one context, a project step has its own. Set it in Clarify, in the editor (chip, key `c`) or
+  in the right-click menu (Context, key `c`).
+- Next (the Next tab only) has a row of chips: All, then one per place. A picked place shows its tasks plus the
+  tasks with no context (they fit anywhere). The choice is kept per device and combines with the area switch.
+- Rows show a small place label, except on Next with a place picked. Today and Projects show the label, no filter.
+- Removing a context leaves the key on its tasks; they show under All only.
+
 ## Projects and subtasks
 
 A project is a top-level item with `kind: "project"`. It has `name`, `goal`
@@ -213,9 +226,9 @@ finish time is the user setting `lists_wizard_at`.
   shared.
 - Item fields for this: `state`, `waiting_for`, `state_date`, `parent_id`,
   `kind` (`task`, `project`, `reference`), `name`, `goal`, `parallel`, `area`,
-  `suggestion`.
+  `context`, `suggestion`.
 - User settings: `focus_on`, `today_on`, `focus_limit`, `review_day`, `review_time`, `last_review_at`,
-  `review_snoozed_until`, `areas`, `lists_wizard_at`.
+  `review_snoozed_until`, `areas`, `contexts`, `lists_wizard_at`.
 
 ## On a phone
 
