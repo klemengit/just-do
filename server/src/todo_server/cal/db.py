@@ -123,7 +123,10 @@ MIGRATIONS: list[tuple[str, str, str]] = [
     ("cal_reminder_settings", "email", "INTEGER NOT NULL DEFAULT 0"),
     # Snooze: when (ms) to send this reminder once more; NULL = not snoozed.
     ("cal_reminders_sent", "snooze_until", "INTEGER"),
+    # create_in: ICS sources only. NULL = read-only feed, "outlook" = new events open in Outlook on the web.
+    ("cal_sources", "create_in", "TEXT"),
 ]
+CREATE_IN = ("outlook",)
 INDEXES = """
 CREATE INDEX IF NOT EXISTS events_ext ON events(calendar_id, ext_id);
 CREATE INDEX IF NOT EXISTS events_push ON events(push) WHERE push IS NOT NULL;
@@ -234,6 +237,10 @@ def soft_delete_calendar(conn: sqlite3.Connection, cal_id: str, ts: int, events:
 
 def calendar_json(conn: sqlite3.Connection, row: sqlite3.Row, user_id: int) -> dict:
     m = member_row(conn, row["id"], user_id)
+    create_in = None
+    if row["source_id"] and row["owner"] == user_id:  # only the owner of the source sees the setting
+        src = conn.execute("SELECT create_in FROM cal_sources WHERE id = ?", (row["source_id"],)).fetchone()
+        create_in = src["create_in"] if src else None
     return {
         "id": row["id"],
         "name": row["name"],
@@ -249,6 +256,7 @@ def calendar_json(conn: sqlite3.Connection, row: sqlite3.Row, user_id: int) -> d
         "hidden": bool(m["hidden"]) if m else False,
         "my_color": m["my_color"] if m else None,
         "muted": bool(m["muted"]) if m else False,
+        "create_in": create_in,
     }
 
 
@@ -296,6 +304,7 @@ def source_json(row: sqlite3.Row) -> dict:
         "status": row["status"],
         "error": row["error"],
         "last_sync": row["last_sync"],
+        "create_in": row["create_in"],
         "calendars": json.loads(row["remote_cals"]),
         "reconnect_to_edit": row["kind"] == "google" and not google.can_write(json.loads(row["creds"])),
     }

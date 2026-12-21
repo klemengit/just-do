@@ -519,6 +519,7 @@ dialog.sheet:focus { outline: none; }
 .sheet-acts { display: flex; gap: 8px; margin-top: 16px; }
 .sheet-acts .btn { flex: 1; min-height: 46px; font-size: 15px; }
 .ro-note { font-size: 13px; color: var(--muted); margin: 12px 0 0; }
+.ro-note a { color: var(--tint); font-weight: 600; }
 
 .ed .field { margin: 0 0 8px; }
 .ed .field input, .ed .field textarea, .ed .field select { margin-top: 0; min-height: 40px; padding: 8px 12px; font-size: 16px; }
@@ -777,4 +778,10 @@ body[data-gd="create"], body[data-gd="create"] * { cursor: cell !important; }
   position: fixed; left: 50%; transform: translateX(-50%); z-index: 15; flex: none; width: max-content; max-width: calc(100% - 32px);
   bottom: calc(env(safe-area-inset-bottom) + 206px); min-height: 40px; padding: 0 18px; border-radius: 999px; box-shadow: var(--shadow-3);
 }
-@media (min-width: 900px) { .new-version { left: 136px; bottom: 144px; } }  /* in the sidebar, above its last rows */
+@media (min-width: 900px) {  /* in the sidebar, above its last rows, which make room for it */
+  .new-version { left: 136px; bottom: 144px; }
+  body:has(> .new-version) .side-foot { padding-top: 68px; }
+}
+.src-new { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 6px 0; }
+.src-new-l { font-size: 13px; color: var(--muted); }
+.src-new .sc-picks { margin: 0; padding: 4px; }

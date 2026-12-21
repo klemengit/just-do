@@ -42,7 +42,8 @@ PWA** at `/calendar/`; a person can install either app, or both.
 calendar: { id:uuid, name:str, color:"#rrggbb", kind:"local"|"google"|"outlook"|"caldav"|"ics",
             source_id:str|null, writable:bool, owner:user_id, members:[user_id,...],
             deleted:bool, deleted_at:int|null, rev:int,
-            hidden:bool, my_color:"#rrggbb"|null, muted:bool }   (hidden, my_color, muted: the caller's own)
+            hidden:bool, my_color:"#rrggbb"|null, muted:bool,
+            create_in:"outlook"|null }   (hidden, my_color, muted: the caller's own; create_in: see "New events in Outlook")
 event:    { id:str, calendar_id:uuid, title:str, all_day:bool,
             start:str, end:str, tz:str|null,
             location:str, notes:str, url:str|null, meeting_url:str|null,
@@ -89,15 +90,17 @@ A source is one connected account or feed, owned by one user.
 ```
 source: { id:str, kind:"google"|"outlook"|"caldav"|"ics", label:str,
           status:"ok"|"error"|"reauth", error:str|null, last_sync:int|null,
-          reconnect_to_edit:bool,
+          reconnect_to_edit:bool, create_in:"outlook"|null,   (ICS only)
           calendars:[{ remote_id, name, color, writable?:bool, selected:bool, calendar_id:uuid|null }] }
 ```
 
 - `GET /api/cal/sources` – the caller's own sources.
-- `POST /api/cal/sources` – `{kind:"ics", url, name}` or `{kind:"caldav", server,
+- `POST /api/cal/sources` – `{kind:"ics", url, name, create_in?}` or `{kind:"caldav", server,
   username, password}`. `webcal://` becomes `https://`. Discovers the remote
   calendars and returns the source. An ICS source has one remote calendar and it
   starts selected; CalDAV calendars start unselected.
+- `PATCH /api/cal/sources/{id}` – `{create_in: "outlook"|null}`, owner only, ICS sources only (422 otherwise
+  and for other values). Bumps the `rev` of the source's calendars so other devices get it by sync.
 - `PUT /api/cal/sources/{id}/calendars` – `{selected:[remote_id,...]}`. Selecting a
   remote calendar creates its `calendar` row (owner = caller) and mirrors it;
   deselecting soft-deletes the calendar row and its events.
@@ -118,6 +121,21 @@ source: { id:str, kind:"google"|"outlook"|"caldav"|"ics", label:str,
   soft-deletes occurrences inside the window that disappeared. A failure sets the
   source `status`/`error` and keeps the old events. An expired Google/Outlook grant
   sets `status: "reauth"`.
+
+## New events in Outlook (ICS feeds)
+
+An ICS feed stays read-only. Its source can have **New events: Off / Outlook** (Settings >
+Sources; column `cal_sources.create_in`, default Off). With Outlook on, the feed's calendar can be
+picked for a new event in the editor and in quick add. The button then reads "Open in Outlook":
+the app opens Outlook on the web in a new tab with title, time, location and notes filled in
+(`web/calendar/outlook.js`), and saves nothing. The event appears here only after the user saves it in
+Outlook and the feed updates. No Outlook login or API is used.
+
+- The calendar JSON has `create_in` for the source's owner only; other members get `null`.
+  `writable` stays false and the server still rejects writes to the calendar.
+- Repeat, reminder and "send by" are hidden for such a calendar. The calendar is never the default
+  unless it was the last one picked. Existing events cannot be moved into it.
+- Event details of a feed event show a link "Open Outlook" (`https://outlook.office.com/calendar/`).
 
 ## Writing to Google and CalDAV
 

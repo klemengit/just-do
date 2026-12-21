@@ -2437,6 +2437,7 @@ def main():
                 expect(page.locator("#dlg-edit [data-chip=store] .sc-label")).to_have_text("Lidl")
                 page.click("#dlg-edit button[type=submit]")
                 expect(row(page, "olives")).to_be_visible()
+                page.wait_for_timeout(200)  # closing the sheet can open quick-add again; close it after that
                 blur_all(page)
 
             check("shopping More...: sheet with store, Add", shop_more)
@@ -5491,8 +5492,9 @@ def main():
                     return tp.evaluate("""() => {
                       const b = document.querySelector('#new-version').getBoundingClientRect();
                       const hit = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.offsetParent !== null || getComputedStyle(e).position === 'fixed').filter((e) => {
-                        const r = e.getBoundingClientRect();
-                        return r.width && r.height && r.left < b.right && r.right > b.left && r.top < b.bottom && r.bottom > b.top;
+                        const r = e.getBoundingClientRect(), box = e.closest('#side-lists')?.getBoundingClientRect();
+                        const top = Math.max(r.top, box?.top ?? 0), bottom = Math.min(r.bottom, box?.bottom ?? Infinity);  // the part not scrolled away
+                        return r.width && bottom > top && r.left < b.right && r.right > b.left && top < b.bottom && bottom > b.top;
                       }).map((e) => e.id || e.className);
                       return hit('#add-form, #add-input, #add-open, #tabs, #tabs button, #title-btn, #mini, #side button');
                     }""")
@@ -5818,6 +5820,123 @@ def main():
                 assert "unregister" in sw and "todo-shell-" in sw
 
             check("PWAs: two sibling scopes, / redirects to /todo/ keeping the query", pwa_scopes)
+
+            def calendar_outlook_new_event():
+                # An ICS feed with "New events: Outlook": picking it opens Outlook on the web with the event filled in.
+                # Needs TODO_ALLOW_PRIVATE_FETCH=1 on the server: the feed is served from 127.0.0.1. The real Outlook is never loaded.
+                import http.server
+                import threading
+                from urllib.parse import parse_qs, urlsplit
+
+                class Feed(http.server.BaseHTTPRequestHandler):
+                    def do_GET(self):  # noqa: N802
+                        body = b"BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//e2e//EN\r\nEND:VCALENDAR\r\n"
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/calendar")
+                        self.send_header("Content-Length", str(len(body)))
+                        self.end_headers()
+                        self.wfile.write(body)
+
+                    def log_message(self, *a):
+                        pass
+
+                srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Feed)
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                u, pw = (a.user2, a.password2) if a.user2 else (a.user, a.password)
+                cal_api = Api(a.base, u, pw)
+                cid = str(uuid.uuid4())
+                cal_api.c.post("/api/cal/sync", json={"since": 0, "pull": False, "changes": [
+                    {"entity": "calendar", "id": cid, "ts": int(time.time() * 1000), "fields": {"name": f"Mine {tag}", "color": "#059669"}}]}).raise_for_status()
+                r = cal_api.c.post("/api/cal/sources", json={"kind": "ics", "url": f"http://127.0.0.1:{srv.server_address[1]}/f.ics", "name": f"Feed {tag}"})
+                assert r.status_code == 200, f"{r.status_code} {r.text} (start the server with TODO_ALLOW_PRIVATE_FETCH=1)"
+                src = r.json()
+                assert src["create_in"] is None
+                ctx5 = fast(p.chromium.launch(headless=not a.headed).new_context(viewport={"width": 390, "height": 844}))
+                hits = []
+
+                def fake_outlook(route):  # never load the real Outlook
+                    hits.append(route.request.url)
+                    route.fulfill(status=200, content_type="text/html", body="<p>fake outlook</p>")
+
+                ctx5.route("https://outlook.office.com/**", fake_outlook)
+                try:
+                    pl = ctx5.new_page()
+                    login(pl, base, u, pw)
+                    pl.goto(root + "calendar/")
+                    pl.wait_for_function("(id) => window.__cal && [...__cal.S.cals.values()].some((c) => c.source_id === id)", arg=src["id"], timeout=15000)
+                    # Settings > Sources: the choice is there, Off is pressed; Outlook turns it on.
+                    pl.evaluate("__cal.openSettings('accounts')")
+                    grp = pl.locator(f"#dlg-settings [aria-labelledby='new-{src['id']}']")
+                    expect(grp.locator("button[aria-pressed=true]")).to_have_text("Off")
+                    grp.get_by_role("button", name="Outlook").click()
+                    expect(grp.locator("button[aria-pressed=true]")).to_have_text("Outlook")
+                    pl.wait_for_function("(id) => [...__cal.S.cals.values()].some((c) => c.source_id === id && c.create_in === 'outlook')", arg=src["id"], timeout=15000)
+                    pl.evaluate("document.querySelectorAll('dialog[open]').forEach(d => d.close())")
+                    # New event: the Outlook calendar is offered but not the default.
+                    pl.evaluate("__cal.openEdit({})")
+                    pills = pl.locator("#dlg-edit .sc-picks").first
+                    expect(pills.locator("button", has_text=f"Feed {tag} (Outlook)")).to_have_count(1)
+                    expect(pills.locator("button[aria-pressed=true]")).to_have_text(f"Mine {tag}")
+                    expect(pl.locator("#dlg-edit .sh-go")).to_have_text("Save")
+                    pl.fill("#dlg-edit input[name=title]", "Čšž & a+b #1")
+                    pl.fill("#dlg-edit input[name=sd]", "2026-12-22")
+                    pl.fill("#dlg-edit input[name=stime]", "09:00")
+                    pl.fill("#dlg-edit input[name=etime]", "10:00")
+                    pl.fill("#dlg-edit input[name=location]", "A&B")
+                    pills.locator("button", has_text="(Outlook)").click()
+                    expect(pl.locator("#dlg-edit .sh-go")).to_have_text("Open in Outlook")
+                    expect(pl.locator("#dlg-edit select[name=reminder]")).to_be_hidden()
+                    expect(pl.locator("#dlg-edit select[name=via]")).to_be_hidden()
+                    pills.locator("button", has_text=f"Mine {tag}").click()  # switching back restores everything
+                    expect(pl.locator("#dlg-edit .sh-go")).to_have_text("Save")
+                    expect(pl.locator("#dlg-edit select[name=reminder]")).to_be_visible()
+                    pills.locator("button", has_text="(Outlook)").click()
+                    pl.click("#dlg-edit .sh-go")
+                    expect(pl.locator("#dlg-edit")).not_to_be_visible()
+                    expect(pl.locator("#toast")).to_contain_text("Finish in Outlook")
+                    wait_for(lambda: hits, what="Outlook opened")
+                    q = urlsplit(hits[0])
+                    assert q.path == "/calendar/0/deeplink/compose", hits[0]
+                    qs = parse_qs(q.query)
+                    assert qs["subject"] == ["Čšž & a+b #1"] and qs["location"] == ["A&B"] and qs["allday"] == ["false"], hits[0]
+                    assert qs["startdt"] == ["2026-12-22T09:00:00"] and qs["enddt"] == ["2026-12-22T10:00:00"], hits[0]
+                    assert "+" not in q.query and "%20" in q.query, hits[0]
+                    # Nothing was saved here, and the Outlook calendar is now the one picked first.
+                    assert pl.evaluate("[...__cal.S.events.values()].filter(e => e.title.startsWith('Čšž')).length") == 0
+                    pl.evaluate("__cal.openEdit({})")
+                    expect(pl.locator("#dlg-edit .sc-picks").first.locator("button[aria-pressed=true]")).to_contain_text("(Outlook)")
+                    # Enter in the title does the same as the button; end before start is refused first.
+                    pl.fill("#dlg-edit input[name=title]", "Second")
+                    pl.fill("#dlg-edit input[name=sd]", "2026-12-23")
+                    pl.fill("#dlg-edit input[name=ed]", "2026-12-22")
+                    pl.press("#dlg-edit input[name=title]", "Enter")
+                    expect(pl.locator("#dlg-edit [role=alert]")).to_contain_text("ends before it starts")
+                    assert len(hits) == 1, hits
+                    pl.fill("#dlg-edit input[name=ed]", "2026-12-23")
+                    pl.press("#dlg-edit input[name=title]", "Enter")
+                    wait_for(lambda: len(hits) == 2, what="second Outlook tab")
+                    assert "subject=Second" in hits[1], hits[1]
+                    # Quick add goes the same way.
+                    pl.evaluate("__cal.openQuick()")
+                    expect(pl.locator("#dlg-quick .sh-go")).to_have_text("Open in Outlook")
+                    pl.fill("#dlg-quick input[name=quick]", "Dentist tomorrow 5pm")
+                    pl.press("#dlg-quick input[name=quick]", "Enter")
+                    wait_for(lambda: len(hits) == 3, what="third Outlook tab")
+                    assert "subject=Dentist&" in hits[2] and "T17:00:00" in hits[2], hits[2]
+                    # Details of an event in the feed: read-only note and the Outlook link.
+                    pl.evaluate("""() => { const c = [...__cal.S.cals.values()].find(c => c.create_in === 'outlook'); const d = new Date().toISOString().slice(0, 10);
+                        const end = new Date(Date.now() + 864e5).toISOString().slice(0, 10);
+                        __cal.S.events.set('x1', { id: 'x1', calendar_id: c.id, title: 'Feed event', all_day: true, start: d, end, tz: null, location: '', notes: '',
+                          url: null, meeting_url: null, attendees: null, repeat: null, repeat_until: null, exdates: [], series_id: null, occurrence_start: null, deleted: false });
+                        __cal.openEvent(__cal.instances(d, 1).find((x) => x.ev.id === 'x1')); }""")
+                    link = pl.locator("#dlg-event .ro-note a")
+                    expect(link).to_have_text("Open Outlook")
+                    assert link.get_attribute("href") == "https://outlook.office.com/calendar/" and "noopener" in link.get_attribute("rel")
+                finally:
+                    ctx5.close()
+                    srv.shutdown()
+
+            check("calendar: ICS feed with New events = Outlook opens Outlook with the event filled in", calendar_outlook_new_event)
 
 
 

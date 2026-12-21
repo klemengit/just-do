@@ -41,6 +41,11 @@ class SourceBody(BaseModel):
     server: str | None = None
     username: str | None = None
     password: str | None = None
+    create_in: str | None = None
+
+
+class SourcePatch(BaseModel):
+    create_in: str | None = None
 
 
 class ReminderSettingsBody(BaseModel):
@@ -196,6 +201,14 @@ def build_router(db_path, get_conn, get_user, vapid) -> APIRouter:
             raise HTTPException(404, "source not found")
         return row
 
+    def check_create_in(kind: str, value: str | None) -> None:
+        if value is None:
+            return
+        if kind != "ics":
+            raise HTTPException(422, "create_in is only for ics sources")
+        if value not in cdb.CREATE_IN:
+            raise HTTPException(422, "create_in must be null or outlook")
+
     def source_out(conn, source_id: str) -> dict:
         return cdb.source_json(conn.execute("SELECT * FROM cal_sources WHERE id = ?", (source_id,)).fetchone())
 
@@ -226,6 +239,7 @@ def build_router(db_path, get_conn, get_user, vapid) -> APIRouter:
     async def add_source(
         body: SourceBody, request: Request, user=Depends(get_user), conn: sqlite3.Connection = Depends(get_conn)
     ):
+        check_create_in(body.kind, body.create_in)
         if body.kind == "ics":
             url = (body.url or "").strip()
             if url.lower().startswith("webcal://"):
@@ -265,8 +279,8 @@ def build_router(db_path, get_conn, get_user, vapid) -> APIRouter:
         sid = mirror.new_id()
         with db.tx(conn):
             conn.execute(
-                "INSERT INTO cal_sources (id, user_id, kind, label, status, creds, remote_cals) VALUES (?,?,?,?,'ok',?,?)",
-                (sid, user["id"], body.kind, label, json.dumps(creds), "[]"),
+                "INSERT INTO cal_sources (id, user_id, kind, label, status, creds, remote_cals, create_in) VALUES (?,?,?,?,'ok',?,?,?)",
+                (sid, user["id"], body.kind, label, json.dumps(creds), "[]", body.create_in),
             )
             src = conn.execute("SELECT * FROM cal_sources WHERE id = ?", (sid,)).fetchone()
             if body.kind == "ics" and remote:
@@ -276,6 +290,20 @@ def build_router(db_path, get_conn, get_user, vapid) -> APIRouter:
             async with mirror.new_client() as client:
                 await mirror.mirror_source(db_path, sid, client)
         return source_out(conn, sid)
+
+    @r.patch("/sources/{source_id}")
+    def patch_source(
+        source_id: str, body: SourcePatch, user=Depends(get_user), conn: sqlite3.Connection = Depends(get_conn)
+    ):
+        src = load_source(conn, source_id, user)
+        if "create_in" not in body.model_fields_set:
+            raise HTTPException(422, "create_in required")
+        check_create_in(src["kind"], body.create_in)
+        with db.tx(conn):
+            conn.execute("UPDATE cal_sources SET create_in = ? WHERE id = ?", (body.create_in, source_id))
+            for row in conn.execute("SELECT id FROM calendars WHERE source_id = ? AND deleted = 0", (source_id,)).fetchall():
+                cdb.bump_calendar(conn, row["id"])
+        return source_out(conn, source_id)
 
     @r.put("/sources/{source_id}/calendars")
     async def select_calendars(

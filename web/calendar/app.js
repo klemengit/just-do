@@ -10,6 +10,7 @@ import { parseDate, searchEvents } from './search.js';
 import { initPullDown } from './pulldown.js';
 import { setupUpdate } from './update.js';
 import { planQuick, describePlan, planToState } from './quickadd.js';
+import { outlookUrl, OUTLOOK_CALENDAR } from './outlook.js';
 import { createRange, moveRange, resizeEnd, shiftTimed } from './drag.js';
 import { clampH, defaultH, fitH, zoomAt, hourStep, wheelScale } from './zoom.js';
 import { awaitApproval, declined } from './signin.js';
@@ -140,6 +141,11 @@ const colorOf = (c) => c?.my_color || c?.color || '#4f46e5';
 const liveCals = () => [...S.cals.values()].filter((c) => !c.deleted)
   .sort((a, b) => (a.kind === 'local' ? 0 : 1) - (b.kind === 'local' ? 0 : 1) || String(a.name).localeCompare(String(b.name)));
 const writableCals = () => liveCals().filter((c) => c.writable !== false);
+/** An ICS calendar whose new events open in Outlook on the web. It stays read-only here (`writable` false). */
+const outlookCal = (c) => !!c && !c.deleted && c.kind === 'ics' && c.create_in === 'outlook';
+/** Calendars a NEW event can go to: the writable ones and the Outlook ones. Not for editing, moving or dragging. */
+const newEventCals = () => liveCals().filter((c) => c.writable !== false || outlookCal(c));
+const calLabel = (c) => (outlookCal(c) && !/outlook/i.test(c.name) ? `${c.name} (Outlook)` : c.name);
 const isShown = (c) => c && !c.deleted && !c.hidden;
 const canEdit = (ev) => { const c = S.cals.get(ev.calendar_id); return !!c && !c.deleted && c.writable !== false; };
 /** Google/CalDAV: writes go to the provider; one event of a repeating series there is its own row. */
@@ -153,6 +159,8 @@ const localMaster = (ev) => {
 };
 /** Is the instance part of a repeating series (so a change asks "this / following / all")? */
 const inSeries = (ev) => !!ev.repeat || remoteSeries(ev) || !!localMaster(ev);
+const NEW_EVENTS = [[null, 'Off'], ['outlook', 'Outlook']];  // "New events" of an ICS source
+const OUTLOOK_TOAST = 'Finish in Outlook. It appears here after the feed updates.';
 const KIND = { local: '', google: 'Google', outlook: 'Outlook', caldav: 'CalDAV', ics: 'ICS' };
 
 /** Instances of shown calendars over `n` days from `start`. */
@@ -588,7 +596,7 @@ function dragStart() {
   document.body.classList.add('gdragging');
   document.body.dataset.gd = gd.mode;
   gd.evEl?.classList.add('dragging');
-  gd.ghost = h('div', { class: 'ghost ct', style: { '--t': colorOf(gd.x ? S.cals.get(gd.x.ev.calendar_id) : S.cals.get(S.lastCal) || writableCals()[0]) } });
+  gd.ghost = h('div', { class: 'ghost ct', style: { '--t': colorOf(gd.x ? S.cals.get(gd.x.ev.calendar_id) : S.cals.get(defaultCalId())) } });
   if (gd.touch) navigator.vibrate?.(12);
   dragUpdate();
   const tick = () => {
@@ -912,7 +920,8 @@ function openEvent(x) {
       ? h('div', { class: 'sheet-acts' },
         h('button', { type: 'button', class: 'btn', onclick: () => askDelete(x) }, icon('trash'), 'Delete'),
         h('button', { type: 'button', class: 'btn primary', onclick: () => { closeSheet('#dlg-event'); openEdit({ inst: x }); } }, icon('edit'), 'Edit'))
-      : h('p', { class: 'ro-note', text: `Read-only${c && KIND[c.kind] ? `: synced from ${KIND[c.kind]}` : ''}.` })));
+      : h('p', { class: 'ro-note' }, `Read-only${c && KIND[c.kind] ? `: synced from ${KIND[c.kind]}` : ''}.`,
+        outlookCal(c) && [' ', h('a', { href: OUTLOOK_CALENDAR, target: '_blank', rel: 'noopener noreferrer', text: 'Open Outlook' })])));
 }
 
 // ---------- search ----------
@@ -1116,8 +1125,8 @@ function askDelete(x) {
  * Saving an instance of a repeating series asks which events change.
  */
 function defaultCalId() {
-  const lastCal = S.cals.get(S.lastCal);
-  return (lastCal && !lastCal.deleted && lastCal.writable !== false ? lastCal : writableCals().find((c) => isShown(c) && c.owner === S.user?.id) || writableCals().find(isShown) || writableCals()[0])?.id || null;
+  const lastCal = S.cals.get(S.lastCal);  // an Outlook calendar is the default only when it was the last pick
+  return (lastCal && !lastCal.deleted && (lastCal.writable !== false || outlookCal(lastCal)) ? lastCal : writableCals().find((c) => isShown(c) && c.owner === S.user?.id) || writableCals().find(isShown) || writableCals()[0])?.id || null;
 }
 
 function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
@@ -1187,15 +1196,17 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
     // An event stays with its account: a local one cannot move to a Google/CalDAV calendar, a CalDAV one cannot leave its
     // calendar, a Google one can move to another writable calendar of the same Google account.
     const here = ev && S.cals.get(ev.calendar_id);
-    const cals = !ev ? writableCals()
+    const cals = !ev ? newEventCals()
       : here?.kind === 'google' ? writableCals().filter((c) => c.id === here.id || (c.kind === 'google' && c.source_id === here.source_id))
         : isRemote(here) ? [here] : writableCals().filter((c) => !isRemote(c));
     const calBox = cals.length
       ? h('div', { class: 'sc-picks' }, cals.map((c) => h('button', { type: 'button', class: 'sp ct', style: { '--t': colorOf(c) }, 'aria-pressed': String(c.id === st.cal),
-        onclick: (e) => { st.cal = c.id; for (const x of calBox.children) x.setAttribute('aria-pressed', String(x === e.currentTarget)); showRepeat(); } },
-      h('span', { class: 'ldot' }), c.name)))
-      : h('p', { class: 'msg', text: 'A new calendar "Personal" will be created for this event.' });
+        onclick: (e) => { st.cal = c.id; for (const x of calBox.children) x.setAttribute('aria-pressed', String(x === e.currentTarget)); showRepeat(); showSmtp(); } },
+      h('span', { class: 'ldot' }), calLabel(c)))) : null;
+    // Shown while no calendar is picked (none yet, or only an Outlook one that was not the last pick).
+    const calHint = h('p', { class: 'msg', text: 'A new calendar "Personal" will be created for this event.' });
 
+    const toOutlook = () => outlookCal(S.cals.get(st.cal));
     const repBox = h('div', { class: 'sc-picks' });
     const repLbl = h('p', { class: 'ed-lbl', text: 'Repeat' });
     const viaSel = h('select', { name: 'via', 'aria-label': 'Send reminder by', onchange: (e) => { st.via = e.target.value; showSmtp(); } },
@@ -1203,13 +1214,22 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
     const smtpHint = h('p', { class: 'msg warn ed-hint', hidden: true, text: 'Email is not set up on this server, so this reminder will not be sent by email.' });
     let smtp = null;
     const showSmtp = async () => {
-      if (MOCK || !(st.via === 'email' || st.via === 'both')) { smtpHint.hidden = true; return; }
+      if (MOCK || !(st.via === 'email' || st.via === 'both') || toOutlook()) { smtpHint.hidden = true; return; }
       if (smtp == null) { try { smtp = !!(await api('api/cal/reminders')).smtp; } catch { smtp = true; } }
-      smtpHint.hidden = smtp || !(st.via === 'email' || st.via === 'both');
+      smtpHint.hidden = smtp || !(st.via === 'email' || st.via === 'both') || toOutlook();
     };
     showSmtp();
     // New repeating events can't be made in Google/CalDAV calendars yet.
-    const showRepeat = () => { repLbl.hidden = repBox.hidden = isRemote(S.cals.get(st.cal)); };
+    // An Outlook calendar has no repeat, reminder or reminder channel here; Save opens Outlook instead.
+    const remRow = h('div', { class: 'ed-two' });
+    const goBtn = h('button', { type: 'button', class: 'sh-go', text: 'Save', onclick: () => save() });
+    const showRepeat = () => {
+      const ol = toOutlook();
+      repLbl.hidden = repBox.hidden = isRemote(S.cals.get(st.cal));
+      remRow.hidden = ol;
+      calHint.hidden = !!S.cals.get(st.cal);
+      goBtn.textContent = ol ? 'Open in Outlook' : 'Save';
+    };
     const drawRepeat = () => {
       const r = parseRule(st.repeat);
       const pick = (label, unit) => h('button', { type: 'button', class: 'sp', 'aria-pressed': String(unit ? r?.unit === unit : !r),
@@ -1242,8 +1262,20 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
     const notesTa = h('textarea', { name: 'notes', rows: 1, placeholder: 'Notes', 'aria-label': 'Notes', oninput: (e) => { st.notes = e.target.value; grow(e.target); } }, st.notes);
     setTimeout(() => grow(notesTa), 0);
     let saving = false;
+    const openInOutlook = () => {
+      if (parsed && parsed.title) st.title = parsed.title;
+      const bad = whenError(st);
+      if (bad) { err.textContent = bad; err.hidden = false; return; }
+      err.hidden = true;
+      window.open(outlookUrl({ title: st.title.trim() || 'New event', allDay: st.all_day, sd: st.sd, ed: st.ed, stime: st.stime, etime: st.etime,
+        location: st.location.trim(), notes: st.notes }), '_blank', 'noopener');
+      S.lastCal = st.cal;
+      d.close();
+      toast(OUTLOOK_TOAST);
+    };
     const save = async (scope) => {
       if (saving || !d.open) return;  // a second tap or Enter while saving must not add the event again
+      if (toOutlook()) { openInOutlook(); return; }  // no await before window.open: it must stay in the user's gesture
       saving = true;
       try {
         if (isRemote(S.cals.get(st.cal))) st.repeat = null;
@@ -1257,6 +1289,10 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
         saving = false;
       }
     };
+    fill(remRow,
+      h('label', { class: 'field' }, 'Reminder', h('select', { name: 'reminder', onchange: (e) => { st.reminder = e.target.value; } },
+        REMINDER_OPTS.map(([v, t]) => h('option', { value: v, text: t, selected: v === st.reminder })))),
+      h('label', { class: 'field' }, 'Send by', viaSel));
     fill(b,
       h('div', { class: 'ed-head' }, h('h2', { text: ev ? 'Edit event' : 'New event' }), h('span', { text: 'All day' }), sw),
       err,
@@ -1264,20 +1300,18 @@ function openEdit({ inst, date, min, endMin, allDay, prefill } = {}) {
         h('label', { class: 'field' }, ttl),
         ttlHint,
         whenBox,
-        h('p', { class: 'ed-lbl', text: 'Calendar' }), calBox,
+        h('p', { class: 'ed-lbl', text: 'Calendar' }), calBox, calHint,
         repLbl, repBox,
-        h('div', { class: 'ed-two' },
-          h('label', { class: 'field' }, 'Reminder', h('select', { name: 'reminder', onchange: (e) => { st.reminder = e.target.value; } },
-            REMINDER_OPTS.map(([v, t]) => h('option', { value: v, text: t, selected: v === st.reminder })))),
-          h('label', { class: 'field' }, 'Send by', viaSel)),
+        remRow,
         smtpHint,
         h('label', { class: 'field' }, h('input', { name: 'location', value: st.location, placeholder: 'Location', 'aria-label': 'Location', autocomplete: 'off', oninput: (e) => { st.location = e.target.value; } })),
         h('label', { class: 'field' }, notesTa),
         h('div', { class: 'ed-foot' },
           ev && h('button', { type: 'button', class: 'sh-del', onclick: () => askDelete(inst) }, icon('trash'), 'Delete'),
           h('button', { type: 'button', class: 'sh-done', text: 'Cancel', onclick: () => d.close() }),
-          h('button', { type: 'button', class: 'sh-go', text: 'Save', onclick: () => save() }))));
+          goBtn)));
     b.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey || e.target === ttl)) { e.preventDefault(); save(); } };
+    showRepeat();
     if (!ev) setTimeout(() => ttl.focus(), 50);
   });
 }
@@ -1297,11 +1331,21 @@ function openQuick() {
       plan = text ? planQuick(text, new Date()) : null;
       add.disabled = more.disabled = !plan;
       const c = S.cals.get(cal);
-      fill(prev, plan ? [describePlan(plan), c ? ` · ${c.name}` : ' · Personal'] : 'Type a title with a day and time, like "Lunch friday 12".');
+      add.textContent = outlookCal(c) ? 'Open in Outlook' : 'Add';
+      fill(prev, plan ? [describePlan(plan), c ? ` · ${calLabel(c)}` : ' · Personal'] : 'Type a title with a day and time, like "Lunch friday 12".');
       prev.classList.toggle('none', !plan);
     };
     const go = async () => {
       if (!plan || saving || !$('#dlg-quick').open) return;
+      if (outlookCal(S.cals.get(cal))) {  // before any await: window.open must stay in the user's gesture
+        const bad = whenError(planToState(plan, cal));
+        if (bad) { fill(prev, bad); return; }
+        window.open(outlookUrl({ title: plan.title.trim() || 'New event', allDay: plan.allDay, sd: plan.sd, ed: plan.ed, stime: plan.stime, etime: plan.etime }), '_blank', 'noopener');
+        S.lastCal = cal;
+        closeSheet('#dlg-quick');
+        toast(OUTLOOK_TOAST);
+        return;
+      }
       saving = true;
       try {
         const st = { ...planToState(plan, cal), reminder: '', via: '', repeat: null, until: '', location: '', notes: '', newId };
@@ -1323,6 +1367,14 @@ function openQuick() {
   });
 }
 
+/** Error text when the dates and times of the editor state are not a valid event, else null. */
+function whenError(st) {
+  if (!st.sd || !st.ed) return 'Pick a start and an end date.';
+  if (st.all_day) return st.ed < st.sd ? 'The event ends before it starts.' : null;
+  const [a, b] = st.stime.split(':').map(Number), [c, e] = st.etime.split(':').map(Number);
+  return zoned(st.ed, c, e, 0, S.tz) < zoned(st.sd, a, b, 0, S.tz) ? 'The event ends before it starts.' : null;
+}
+
 /**
  * Turn the edit state into a commit. Returns an error text, or true once the change is shown (the write
  * goes on; a failure shows in a toast). For an instance of a repeating series without `scope` it saves
@@ -1330,16 +1382,14 @@ function openQuick() {
  * the first save), so saving the same editor twice cannot add it twice.
  */
 async function buildFields(ev, inst, st, scope) {
-  if (!st.sd || !st.ed) return 'Pick a start and an end date.';
+  const bad = whenError(st);
+  if (bad) return bad;
   let start, end;
   if (st.all_day) {
-    if (st.ed < st.sd) return 'The event ends before it starts.';
     start = st.sd; end = addDays(st.ed, 1);
   } else {
     const [a, b] = st.stime.split(':').map(Number), [c, e] = st.etime.split(':').map(Number);
-    const s = zoned(st.sd, a, b, 0, S.tz), t = zoned(st.ed, c, e, 0, S.tz);
-    if (t < s) return 'The event ends before it starts.';
-    start = isoUtc(s); end = isoUtc(t);
+    start = isoUtc(zoned(st.sd, a, b, 0, S.tz)); end = isoUtc(zoned(st.ed, c, e, 0, S.tz));
   }
   const changes = [];
   let calId = st.cal;
@@ -1461,7 +1511,7 @@ function openCal(id) {
       onchange: (e) => { const n = e.target.value.trim(); if (n && n !== c.name) commit([{ entity: 'calendar', id: c.id, fields: { name: n } }]); } }));
     fill(b, h('div', { class: 'tidy' },
       h('h2', { text: c.name }),
-      KIND[c.kind] && h('p', { class: 'msg', text: `Synced from ${KIND[c.kind]}, read-only.${own ? ' Remove or rename it under Settings > Sources.' : ''}` }),
+      KIND[c.kind] && h('p', { class: 'msg', text: `Synced from ${KIND[c.kind]}, read-only.${outlookCal(c) ? ' New events open in Outlook on the web.' : ''}${own ? ' Remove or rename it under Settings > Sources.' : ''}` }),
       rename,
       h('h3', { class: 'sec', text: c.my_color && c.kind !== 'local' ? 'Colour (only for you)' : 'Colour' }), sw,
       h('h3', { class: 'sec', text: 'People' }),
@@ -1793,6 +1843,9 @@ async function drawSources(box) {
       h('div', { class: 'src-h' }, h('span', { text: s.label || KIND[s.kind] }), h('i', { class: `src-st ${s.status}`, text: STATUS[s.status] || s.status })),
       h('p', { class: 'src-sub', text: `${KIND[s.kind]} · synced ${ago(s.last_sync ? s.last_sync * (s.last_sync < 1e12 ? 1000 : 1) : 0)}` }),
       s.error && h('p', { class: 'src-err', text: s.error }),
+      s.kind === 'ics' && h('div', { class: 'src-new' }, h('span', { class: 'src-new-l', id: `new-${s.id}`, text: 'New events' }),
+        h('div', { class: 'sc-picks', role: 'group', 'aria-labelledby': `new-${s.id}` }, NEW_EVENTS.map(([v, t]) => h('button', { type: 'button', class: 'sp',
+          'aria-pressed': String((s.create_in || null) === v), onclick: act(() => api(`api/cal/sources/${s.id}`, { method: 'PATCH', body: { create_in: v } })) }, t)))),
       s.calendars?.length > 0 && h('div', { class: 'sc-picks' }, s.calendars.map((rc) => h('button', { type: 'button', class: 'sp ct', style: { '--t': rc.color || '#64748b' },
         'aria-pressed': String(!!rc.selected), onclick: act(() => api(`api/cal/sources/${s.id}/calendars`, { method: 'PUT',
           body: { selected: s.calendars.filter((x) => (x === rc ? !x.selected : x.selected)).map((x) => x.remote_id) } })) },
@@ -1820,9 +1873,13 @@ function addSource(kind, done) {
   openSheet('#dlg-src', (b) => {
     const msg = h('p', { class: 'msg warn', role: 'alert', hidden: true });
     const field = (label, name, type = 'text', more = {}) => h('label', { class: 'field' }, label, h('input', { name, type, required: true, autocomplete: 'off', autocapitalize: 'none', ...more }));
+    let createIn = null;
+    const newPicks = h('div', { class: 'sc-picks', role: 'group', 'aria-labelledby': 'new-add' }, NEW_EVENTS.map(([v, t]) => h('button', { type: 'button', class: 'sp',
+      'aria-pressed': String(v === createIn), onclick: () => { createIn = v; for (const x of newPicks.children) x.setAttribute('aria-pressed', String(x.textContent === t)); } }, t)));
     const form = h('form', null, msg,
       kind === 'ics'
-        ? [field('Name', 'name', 'text', { autocapitalize: 'sentences', placeholder: 'Holidays' }), field('Link (https or webcal)', 'url', 'url', { placeholder: 'https://…/calendar.ics' })]
+        ? [field('Name', 'name', 'text', { autocapitalize: 'sentences', placeholder: 'Holidays' }), field('Link (https or webcal)', 'url', 'url', { placeholder: 'https://…/calendar.ics' }),
+          h('div', { class: 'src-new' }, h('span', { class: 'src-new-l', id: 'new-add', text: 'New events' }), newPicks)]
         : [field('Server', 'server', 'url', { placeholder: 'https://dav.example.com' }), field('Username', 'username'), field('Password', 'password', 'password', { autocomplete: 'off' })],
       h('button', { type: 'submit', class: 'btn primary big', style: { width: '100%' }, text: 'Add' }));
     form.addEventListener('submit', async (e) => {
@@ -1831,7 +1888,7 @@ function addSource(kind, done) {
       const v = Object.fromEntries(new FormData(form));
       btn.disabled = true;
       try {
-        await api('api/cal/sources', { method: 'POST', body: { kind, ...v } });
+        await api('api/cal/sources', { method: 'POST', body: { kind, ...v, ...(kind === 'ics' && createIn ? { create_in: createIn } : {}) } });
         $('#dlg-src').close();
         done();
         runSync();

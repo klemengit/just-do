@@ -247,3 +247,44 @@ def test_oauth_state_checks(ana, oauth, tc, conn, monkeypatch):
     monkeypatch.setenv("CAL_MS_CLIENT_SECRET", "y")
     assert cb(oauth["state"], "outlook").status_code == 400  # state belongs to another provider
     assert ana.get("/api/cal/sources").json() == []
+
+
+def test_create_in_setting(ana, ben, fake, env):
+    _, conn, tmp = env
+    fake.remote = [{"remote_id": "feed", "name": "Feed", "color": None}]
+    fake.events["feed"] = [fake.ev("a")]
+    s = add_ics(ana)
+    assert s["create_in"] is None and events_of(ana)["calendars"][0]["create_in"] is None
+    # validation
+    assert ana.patch(f"/api/cal/sources/{s['id']}", {"create_in": "google"}).status_code == 422
+    assert ana.patch(f"/api/cal/sources/{s['id']}", {}).status_code == 422
+    assert ana.post("/api/cal/sources", {"kind": "ics", "url": "https://x/a.ics", "create_in": "bogus"}).status_code == 422
+    cd = ana.post("/api/cal/sources", {"kind": "caldav", "server": "https://d", "username": "u", "password": "p", "create_in": "outlook"})
+    assert cd.status_code == 422
+    # share the calendar with ben, then set the option
+    cal = s["calendars"][0]["calendar_id"]
+    assert ana.post(f"/api/cal/calendars/{cal}/members", {"user_id": ben.user["id"]}).status_code == 200
+    cur = events_of(ana)["cursor"]
+    r = ana.patch(f"/api/cal/sources/{s['id']}", {"create_in": "outlook"})
+    assert r.status_code == 200 and r.json()["create_in"] == "outlook"
+    got = ana.post("/api/cal/sync", {"since": cur, "changes": []}).json()["calendars"]
+    assert [c["create_in"] for c in got] == ["outlook"]  # rev bumped, owner sees it
+    got_b = ben.post("/api/cal/sync", {"since": 0, "changes": []}).json()["calendars"]
+    assert [c["create_in"] for c in got_b] == [None] and got_b[0]["writable"] is False
+    assert ana.get("/api/cal/sources").json()[0]["create_in"] == "outlook"
+    # a member who is not the owner cannot change it
+    assert ben.patch(f"/api/cal/sources/{s['id']}", {"create_in": None}).status_code == 404
+    # survives a refresh and a mirror run
+    assert ana.post(f"/api/cal/sources/{s['id']}/refresh").json()["create_in"] == "outlook"
+    _mirror(tmp, s["id"])
+    assert events_of(ana)["calendars"][0]["create_in"] == "outlook"
+    # switching off bumps the rev again
+    cur = events_of(ana)["cursor"]
+    assert ana.patch(f"/api/cal/sources/{s['id']}", {"create_in": None}).json()["create_in"] is None
+    assert [c["create_in"] for c in ana.post("/api/cal/sync", {"since": cur, "changes": []}).json()["calendars"]] == [None]
+
+
+def test_create_in_on_add(ana, fake):
+    fake.remote = [{"remote_id": "feed", "name": "Feed", "color": None}]
+    s = add_ics(ana, create_in="outlook")
+    assert s["create_in"] == "outlook" and events_of(ana)["calendars"][0]["create_in"] == "outlook"
