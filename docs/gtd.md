@@ -111,10 +111,12 @@ device. A switch is hidden when there are no areas.
 
 Contexts are places where a task can be done (for example Office, Rateče, Home). They are a user setting
 (`contexts: [{key, name}]`), empty until set in Settings > Contexts, where you add, rename, remove and reorder
-them. With none, and in Simple style, nothing about them shows.
+them. With none, only the editor chip shows; in Simple style nothing does.
 
 - An item has at most one context, a project step has its own. Set it in Clarify, in the editor (chip, key `c`) or
-  in the right-click menu (Context, key `c`).
+  in the right-click menu (Context, key `c`). The editor chip always shows; "New place…" there adds a place.
+- On a laptop, an open row of choices in the editor (any chip) takes the number on a choice (0 = none), or
+  `j` / `k` and Enter. Settings > Areas and Contexts save every change at once.
 - Next (the Next tab only) has a row of chips: All, then one per place. A picked place shows its tasks plus the
   tasks with no context (they fit anywhere). The choice is kept per device and combines with the area switch.
 - Rows show a small place label, except on Next with a place picked. Today and Projects show the label, no filter.

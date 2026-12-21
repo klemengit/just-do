@@ -36,10 +36,12 @@ const HELP_ITEM = [
   ['n', 'Notes'],
   ['d / r / p', 'Date / reminder / repeat (tasks)'],
   ['w', 'State: Normal, Waiting or Later (tasks)'],
+  ['a / c', 'Area / context (tasks)'],
   ['s', 'Store (shopping)'],
   ['t', 'Add a tag'],
   ['l', 'Move to another list'],
   ['g', 'Move to a project'],
+  ['0 to 9', 'In an open row of choices: the one with that number (j / k or arrows and Enter work too)'],
   ['Ctrl+Enter', 'Save from anywhere'],
   ['Esc', 'Leave a field, then close the sheet'],
 ];

@@ -522,7 +522,7 @@ a.menu-btn { color: inherit; text-decoration: none; }
 .sc[data-set="true"] .sc-x { color: var(--tint); }
 .sc .ldot { width: 10px; height: 10px; }
 @media (prefers-color-scheme: dark) { .sc { background: var(--surface-3); } .sc[data-set="true"] { background: color-mix(in srgb, var(--tint) 18%, var(--surface-2)); } }
-.sc-picks { display: flex; flex-wrap: wrap; gap: 6px; padding: 6px; border-radius: 12px; background: var(--surface-2); margin-top: 2px; }
+.sc-picks { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border-radius: 12px; background: var(--surface-2); margin-top: 2px; }
 @media (prefers-color-scheme: dark) { .sc-picks { background: var(--surface); } }
 .sp {
   display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 10px; border-radius: 10px;

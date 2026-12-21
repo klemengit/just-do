@@ -1975,7 +1975,9 @@ function openSheet(id, draw) {
     d.showModal();
     // showModal() focuses the first control; a ring on the first row looks wrong after a tap.
     const a = document.activeElement;
-    if (a && a !== d && d.contains(a) && !a.matches('input, textarea, select, [contenteditable]')) d.focus({ preventScroll: true });
+    // The task sheet on a laptop starts in shortcut mode, so its keys must work before the first frame too.
+    const keysFirst = id === '#dlg-edit' && LAPTOP.matches;
+    if (a && a !== d && d.contains(a) && (keysFirst || !a.matches('input, textarea, select, [contenteditable]'))) d.focus({ preventScroll: true });
   }
   return d;
 }
@@ -1998,6 +2000,7 @@ $('#dlg-edit').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.ctrlKey) { e.preventDefault(); d.querySelector('[data-act=save]')?.click(); return; }
   if (e.key === 'Escape' && typing) { e.preventDefault(); d.focus({ preventScroll: true }); return; }
   if (typing || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+  if (pickKey(d, e)) { e.preventDefault(); return; }
   const toEnd = (el) => { el.focus(); el.setSelectionRange(el.value.length, el.value.length); };
   if (e.key === 'e') toEnd(d.querySelector('.sh-text'));
   else if (e.key === 'n') toEnd(d.querySelector('.sh-notes'));
@@ -2006,10 +2009,41 @@ $('#dlg-edit').addEventListener('keydown', (e) => {
     const btn = chip && d.querySelector(`[data-chip=${chip}]`);
     if (!btn) return;
     btn.click();
-    if (btn.getAttribute('aria-expanded') === 'true') d.querySelector('.sc-picks button, .sc-picks input')?.focus();
+    // The click drew the chips again, so look at the new picks: the current choice, else the first one.
+    const box = d.querySelector('.sc-picks:not([hidden])');
+    if (box && !box.contains(document.activeElement)) (box.querySelector('button[aria-pressed=true]') || box.querySelector('button, input'))?.focus();
   }
   e.preventDefault();
 });
+/** Keys in the open quick picks: the number on a pick (0 = none), j/k or arrows to walk, Enter or Space to choose. */
+function pickKey(d, e) {
+  const box = d.querySelector('.sc-picks:not([hidden])');
+  if (!box) return false;
+  const bs = [...box.querySelectorAll('button')];
+  const at = bs.indexOf(document.activeElement);
+  const step = ['j', 'ArrowDown', 'ArrowRight'].includes(e.key) ? 1 : ['k', 'ArrowUp', 'ArrowLeft'].includes(e.key) ? -1 : 0;
+  if (step && bs.length) {
+    bs[at < 0 ? (step > 0 ? 0 : bs.length - 1) : (at + step + bs.length) % bs.length].focus();
+    return true;
+  }
+  const n = /^[0-9]$/.test(e.key) ? bs.findIndex((b) => b.dataset.key === e.key) : e.key === 'Enter' || e.key === ' ' ? at : -1;
+  if (n < 0) return /^[0-9]$/.test(e.key);
+  bs[n].click();
+  // The picks were drawn again: stay on the same pick while they are open, else go back to the sheet.
+  if (d.open && (document.activeElement === document.body || document.activeElement === d)) {
+    (d.querySelectorAll('.sc-picks:not([hidden]) button')[n] || d).focus({ preventScroll: true });
+  }
+  return true;
+}
+/** Number the picks for pickKey: 0 for "none", 1 to 9 for the others. */
+function numberPicks(box) {
+  let n = 0;
+  for (const b of box.querySelectorAll(':scope > .sp')) {
+    const k = b.dataset.pick || '';
+    if (k === 'none' || k.endsWith('-none')) b.dataset.key = '0';
+    else if (k !== 'context-add' && n < 9) b.dataset.key = String(++n);
+  }
+}
 
 /** After a reminder was saved: make sure notifications can arrive, and say so if not. */
 function ensureReminderPush() {
@@ -2194,7 +2228,12 @@ function openItemSheet(i, isNew, opts = {}) {
     };
 
     /** Area: tasks and projects of task lists; a project step follows its project. */
-    const hasContext = () => !simple() && !isShop() && (contextList().length > 0 || !!st.context);
+    const hasContext = () => !simple() && !isShop();
+    /** Take over a place typed in the Context picks (Enter, Add, or Save with the text still in the field). */
+    const takeContext = () => {
+      const name = picksBox.querySelector('input[name=context-new]')?.value || '';
+      if (name.trim() && hasContext()) st.context = addContext(name);
+    };
     const hasArea = () => !simple() && !isShop() && !(i.parent_id && parentOf(i)) && (areaList().length > 0 || !!st.area);
     const stateLabel = () => st.state === 'waiting' ? `Waiting${st.wfor ? `: ${st.wfor}` : ''}${st.sdate ? ` · ${dueInfo(st.sdate)[0]}` : ''}`
       : st.state === 'later' ? (st.sdate ? `Later: ${dueInfo(st.sdate)[0]}` : 'Someday') : 'State';
@@ -2238,7 +2277,10 @@ function openItemSheet(i, isNew, opts = {}) {
           ...areaList().map((a) => pick(a.name, `area:${a.key}`, close(() => { st.area = a.key; }), st.area === a.key))];
       } else if (st.open === 'context' && hasContext()) {
         picks = [pick('No context', 'context-none', close(() => { st.context = null; }), !st.context),
-          ...contextList().map((c) => pick(c.name, `context:${c.key}`, close(() => { st.context = c.key; }), st.context === c.key))];
+          ...contextList().map((c) => pick(c.name, `context:${c.key}`, close(() => { st.context = c.key; }), st.context === c.key)),
+          h('input', { name: 'context-new', class: 'sp-in', autocomplete: 'off', maxlength: 40, placeholder: 'New place\u2026', 'aria-label': 'New place',
+            onkeydown: (e) => { if (e.key === 'Enter') { e.preventDefault(); close(takeContext)(); } } }),
+          pick('Add', 'context-add', close(takeContext))];
       } else if (st.open === 'state') {
         const set = (state, d = null) => close(() => { st.state = state; st.wfor = null; st.sdate = d; });
         const when = h('input', { type: 'date', name: 'state-pick', class: 'sp-in', 'aria-label': st.state === 'waiting' ? 'Follow-up date' : 'Return date', value: st.sdate || '',
@@ -2376,6 +2418,7 @@ function openItemSheet(i, isNew, opts = {}) {
             chipRow.querySelector('[data-chip=store] .sc-label').textContent = storeLabel() || 'Store';
             picksBox.querySelectorAll('[data-pick]').forEach((x) => x.remove());
             storeIn.before(...storeChips());
+            numberPicks(picksBox);
           },
           onkeydown: (e) => {
             if (e.key !== 'Enter') return;
@@ -2388,6 +2431,9 @@ function openItemSheet(i, isNew, opts = {}) {
       }
       picksBox.hidden = !picks;
       fill(picksBox, picks);
+      numberPicks(picksBox);
+      // Enter in a field of the picks closed them: keep the sheet's keys working.
+      if (!picks && LAPTOP.matches && document.activeElement === document.body && $('#dlg-edit').open) $('#dlg-edit').focus({ preventScroll: true });
     }
     const storeSetNames = () => S.storeSet;
     const storeLabel = () => storeValue() || '';
@@ -2460,6 +2506,7 @@ function openItemSheet(i, isNew, opts = {}) {
       // Only if focus was not already moved to another field of the sheet (tap on notes within the first frame).
       const a = document.activeElement;
       if (a !== textIn && a !== document.body && b.contains(a) && a.matches('input, textarea, select, [contenteditable]')) return;
+      if (picksBox.contains(a)) return; // a key already opened a row of choices
       // Laptop: start in shortcut mode (focus on the sheet itself); `e` goes to the text.
       if (LAPTOP.matches) { $('#dlg-edit').focus({ preventScroll: true }); return; }
       if (titleBox.classList.contains('viewing')) return; // existing item: links stay clickable until a tap or `e`
@@ -2477,6 +2524,7 @@ function openItemSheet(i, isNew, opts = {}) {
     }
 
     function submitEdit(toggle = false) {
+      takeContext();
       const f = {};
       const text = finalText();
       if (!text) return;
@@ -2533,6 +2581,7 @@ function openItemSheet(i, isNew, opts = {}) {
 
     function submitNew() {
       if (!$('#dlg-edit').open) return;  // a second tap or Enter after Add must not add the item again
+      takeContext();
       const text = finalText();
       if (!text) return;
       const shop = isShop();
@@ -3002,7 +3051,34 @@ function areaKey(name, taken) {
 }
 
 /**
- * Settings page for a user list of {key, name} (a server setting): rename, remove, add, then Save.
+ * Add a place from the editor and return its key at once; the account is updated in the background.
+ * The server list is read first, so places added on another device stay.
+ */
+function addContext(raw) {
+  const name = raw.replace(/\s+/g, ' ').trim();
+  const same = (c) => c.name.toLowerCase() === name.toLowerCase();
+  const old = contextList().find(same);
+  if (old) return old.key;
+  const c = { key: areaKey(name, contextList().map((x) => x.key)), name };
+  S.contexts = [...contextList(), c];
+  (async () => {
+    try {
+      const now = (await api('api/me')).contexts || [];
+      const me = now.some((x) => x.key === c.key || same(x)) ? { contexts: now }
+        : await api('api/me', { method: 'PATCH', body: { contexts: [...now, c] } });
+      S.contexts = me.contexts;
+      await kvSet('contexts', me.contexts);
+    } catch (err) {
+      S.contexts = contextList().filter((x) => x.key !== c.key);
+      toast(err.message === 'offline' ? `You're offline: the place ${name} was not added.` : err.message);
+    }
+    render();
+  })();
+  return c.key;
+}
+
+/**
+ * Settings page for a user list of {key, name} (a server setting): rename, remove, add. Every change is saved at once.
  * Used for the areas and, with reordering, for the contexts (places).
  */
 function keyedForm(cfg, onSaved) {
@@ -3011,13 +3087,13 @@ function keyedForm(cfg, onSaved) {
   const ul = h('ul', { class: 'menu areas-ed' });
   const msg = h('p', { class: 'hint-txt', 'data-msg': field, role: 'status', text: intro });
   const addIn = h('input', { name: `${noun}-new`, autocomplete: 'off', maxlength: 40, placeholder: `New ${noun}`, 'aria-label': `New ${noun}` });
-  const move = (n, d) => { const [x] = rows.splice(n, 1); rows.splice(n + d, 0, x); paint(); };
+  const move = (n, d) => { const [x] = rows.splice(n, 1); rows.splice(n + d, 0, x); paint(); save(); };
   const paint = () => fill(ul, rows.map((a, n) => h('li', { class: 'area-row', 'data-key': a.key },
-    h('input', { name: `${noun}-name`, autocomplete: 'off', maxlength: 40, value: a.name, 'aria-label': `Name of the ${noun} ${a.name}`, oninput: (e) => { a.name = e.target.value; } }),
+    h('input', { name: `${noun}-name`, autocomplete: 'off', maxlength: 40, value: a.name, 'aria-label': `Name of the ${noun} ${a.name}`, oninput: (e) => { a.name = e.target.value; }, onchange: () => save() }),
     reorder && h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-up`, 'aria-label': `Move ${a.name} up`, text: '↑', disabled: n === 0, onclick: () => move(n, -1) }),
     reorder && h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-down`, 'aria-label': `Move ${a.name} down`, text: '↓', disabled: n === rows.length - 1, onclick: () => move(n, 1) }),
     h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-remove`, 'aria-label': `Remove ${a.name}`, text: 'Remove',
-      onclick: () => { rows.splice(n, 1); paint(); } }))),
+      onclick: () => { rows.splice(n, 1); paint(); save(); } }))),
   h('li', { class: 'area-row' }, addIn, h('button', { type: 'button', class: 'link-btn', 'data-act': `${noun}-add`, text: 'Add', onclick: add })));
   function add() {
     const name = addIn.value.replace(/\s+/g, ' ').trim();
@@ -3026,28 +3102,28 @@ function keyedForm(cfg, onSaved) {
     addIn.value = '';
     paint();
     ul.querySelector(`[name=${noun}-new]`).focus();
+    save();
   }
   addIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
-  const form = h('form', { class: 'email-form', 'data-form': field }, ul,
-    h('button', { type: 'submit', class: 'btn primary', text: 'Save' }), msg,
+  const form = h('form', { class: 'email-form', 'data-form': field, onsubmit: (e) => e.preventDefault() }, ul, msg,
     h('p', { class: 'hint-txt', text: tail }));
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (addIn.value.trim()) add();
+  let last = Promise.resolve();  // one request at a time, so the newest list is stored last
+  const save = () => {
     const out = rows.map((a) => ({ key: a.key, name: a.name.replace(/\s+/g, ' ').trim() }));
     if (out.some((a) => !a.name)) { msg.textContent = `Every ${noun} needs a name.`; return; }
     if (new Set(out.map((a) => a.name.toLowerCase())).size < out.length) { msg.textContent = `Two ${noun}s have the same name.`; return; }
+    last = last.then(() => store(out));
+  };
+  const store = async (out) => {
     try {
       const me = await api('api/me', { method: 'PATCH', body: { [field]: out } });
       S[field] = me[field];
       await kvSet(field, me[field]);
-      rows.splice(0, rows.length, ...me[field].map((a) => ({ ...a })));
-      paint();
       render();
       onSaved?.();
       msg.textContent = me[field].length ? `Saved: ${me[field].map((a) => a.name).join(', ')}.` : `Saved. ${none}`;
     } catch (err) { msg.textContent = err.message === 'offline' ? "You're offline. Try again when you're back online." : err.message; }
-  });
+  };
   paint();
   return form;
 }

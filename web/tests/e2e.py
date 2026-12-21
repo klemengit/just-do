@@ -4296,9 +4296,9 @@ def main():
                     form.locator("input[name=area-new]").fill("Home")
                     form.locator("input[name=area-new]").press("Enter")
                     expect(form.locator("input[name=area-name]")).to_have_count(2)
-                    form.locator("button[type=submit]").click()
-                    expect(form.locator("[data-msg=areas]")).to_contain_text("Saved")
-                    assert api.c.get("/api/me").json()["areas"] == [{"key": "work", "name": "Lab"}, {"key": "home", "name": "Home"}]
+                    # every change is saved at once, there is no Save button
+                    wait_for(lambda: api.c.get("/api/me").json()["areas"] == [{"key": "work", "name": "Lab"}, {"key": "home", "name": "Home"}], what="areas saved")
+                    expect(form.locator("[data-msg=areas]")).to_contain_text("Saved: Lab, Home")
                     esc_all(page)
                     expect(page.locator("#side-areas .asw-b")).to_have_text(["All", "Lab", "Home"])
                     gtd_open("Tasks")
@@ -4861,6 +4861,8 @@ def main():
                     wait_for(lambda: (api.item(f"sm-task {tag}") or {}).get("list_id") == tasks, what="item in Tasks")
                     synced(page, f"sm-task {tag}")
                     # no state actions: menu, key w
+                    row(page, f"sm-task {tag}").scroll_into_view_if_needed()
+                    page.wait_for_timeout(100)  # a scroll closes the menu: let it finish first
                     row(page, f"sm-task {tag}").locator(".t").click(button="right")
                     expect(page.locator(".ctxm-item", has_text="Complete")).to_be_visible()
                     for gone in ("Waiting", "Later", "Focus"):
@@ -4945,10 +4947,11 @@ def main():
                     gtd_shot("ctx-settings.png")
                     form.locator(".area-row[data-key=office] [data-act=context-up]").click()
                     form.locator(".area-row[data-key=office] [data-act=context-up]").click()
-                    form.locator("button[type=submit]").click()
-                    expect(form.locator("[data-msg=contexts]")).to_contain_text("Saved")
-                    got = api.c.get("/api/me").json()["contexts"]
-                    assert [c["name"] for c in got] == ["Office", "Home", "Rate\u010de"], got
+                    # every change is saved at once, there is no Save button
+                    wait_for(lambda: [c["name"] for c in api.c.get("/api/me").json()["contexts"] or []] == ["Office", "Home", "Rate\u010de"], what="places saved")
+                    expect(form.locator("[data-msg=contexts]")).to_contain_text("Saved: Office, Home, Rate\u010de")
+                    expect(form.locator("button[type=submit]")).to_have_count(0)
+                    gtd_shot("ctx-settings.png")
                     api.c.patch("/api/me", json={"contexts": CX}).raise_for_status()
                     esc_all(page)
                 finally:
@@ -5058,6 +5061,92 @@ def main():
                     page.set_viewport_size({"width": 390, "height": 844})
 
             check("contexts: set in the editor (key c), the right-click menu and Clarify", cx_set)
+
+            def cx_pick_keys():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    sub_add(f"cx-keys {tag}", list_id=cx["tasks"])
+                    gtd_reload()
+                    gtd_open("Next actions")
+                    sheet = page.locator("#dlg-edit")
+                    # A key pressed before the sheet's first frame: opening must not take the focus back.
+                    row(page, f"cx-keys {tag}").locator("[data-act=edit]").evaluate("""async (b) => {
+                        b.click();
+                        document.querySelector('#dlg-edit').dispatchEvent(new KeyboardEvent('keydown', { key: 'c', bubbles: true, cancelable: true }));
+                        await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+                    }""")
+                    expect(sheet.locator("[data-pick='context-none']")).to_be_focused()
+                    page.keyboard.press("c")  # closes the row
+                    expect(sheet.locator("[data-pick]")).to_have_count(0)
+                    label = lambda chip: sheet.locator(f"[data-chip={chip}] .sc-label")
+                    page.keyboard.press("c")
+                    expect(sheet.locator("[data-pick='context-none']")).to_be_focused()
+                    gtd_shot("ctx-pick-keys.png")
+                    page.keyboard.press("2")  # a number picks at once
+                    expect(label("context")).to_have_text(CX[1]["name"])
+                    expect(sheet).to_be_focused()
+                    page.keyboard.press("c")  # opens on the current choice; j and Enter take the next one
+                    expect(sheet.locator(f"[data-pick='context:{CX[1]['key']}']")).to_be_focused()
+                    page.keyboard.press("j")
+                    page.keyboard.press("Enter")
+                    expect(label("context")).to_have_text(CX[2]["name"])
+                    page.keyboard.press("c")
+                    page.keyboard.press("0")
+                    expect(label("context")).to_have_text("Context")
+                    page.keyboard.press("a")  # the other rows work the same way
+                    page.keyboard.press("2")
+                    expect(label("area")).to_have_text("Personal")
+                    page.keyboard.press("w")
+                    page.keyboard.press("2")
+                    expect(label("state")).to_have_text("Waiting")
+                    expect(sheet.locator("input[name=waiting-for]")).to_be_focused()
+                    page.keyboard.type("Bor 2")  # numbers in a field are text
+                    page.keyboard.press("Enter")
+                    expect(label("state")).to_have_text("Waiting: Bor 2")
+                    page.keyboard.press("w")  # focus came back to the sheet
+                    page.keyboard.press("1")
+                    expect(label("state")).to_have_text("State")
+                    page.keyboard.press("c")
+                    page.keyboard.press("1")
+                    page.keyboard.press("Control+Enter")
+                    wait_for(lambda: next(x for x in api.items() if x["text"] == f"cx-keys {tag}")["context"] == CX[0]["key"], what="context set with keys")
+                finally:
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("sheet keys: numbers, j/k and Enter choose in the picks (contexts, area, state)", cx_pick_keys)
+
+            def cx_new_place():
+                page.set_viewport_size({"width": 1280, "height": 800})
+                try:
+                    api.c.patch("/api/me", json={"contexts": None}).raise_for_status()
+                    t = api.c.post("/api/me/tasks").json()["id"]
+                    sub_add(f"cx-new {tag}", list_id=t)
+                    gtd_reload()
+                    gtd_open("Next actions")
+                    sheet = page.locator("#dlg-edit")
+                    ctx = lambda: next(x for x in api.items() if x["text"] == f"cx-new {tag}").get("context")
+                    names = lambda: [c["name"] for c in api.c.get("/api/me").json()["contexts"] or []]
+                    for name, how in (("Rate\u010de", "enter"), ("Office", "add"), ("Home", "save")):
+                        row(page, f"cx-new {tag}").locator("[data-act=edit]").click()
+                        sheet.locator("[data-chip=context]").click()  # there with no places too
+                        sheet.locator("input[name=context-new]").fill(name)
+                        if how == "enter":
+                            gtd_shot("ctx-new-place.png")
+                            sheet.locator("input[name=context-new]").press("Enter")
+                        elif how == "add":
+                            sheet.locator("[data-pick=context-add]").click()
+                        if how != "save":  # Save takes text that is still in the field
+                            expect(sheet.locator("[data-chip=context] .sc-label")).to_have_text(name)
+                        sheet.locator("[data-act=save]").click()
+                        key = {"Rate\u010de": "ratece"}.get(name, name.lower())
+                        wait_for(lambda: ctx() == key and name in names(), what=f"{name} added and set")
+                    assert names() == ["Rate\u010de", "Office", "Home"], names()
+                    expect(page.locator("#items .ctx-sw .asw-b")).to_have_count(4)
+                finally:
+                    api.c.patch("/api/me", json={"contexts": CX}).raise_for_status()
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("contexts: a new place typed in the editor (Enter, Add, Save) is added and set", cx_new_place)
 
             def cx_hidden_and_phone():
                 try:
