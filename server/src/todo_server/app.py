@@ -122,6 +122,7 @@ class MeBody(BaseModel):
     areas: list[AreaBody] | None = None
     focus_on: StrictBool | None = None
     today_on: StrictBool | None = None
+    style: str | None = None
 
 
 class ListCreate(BaseModel):
@@ -375,6 +376,10 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
                 if getattr(body, k) is None:
                     raise HTTPException(422, f"{k} must be true or false")
                 review[k] = int(getattr(body, k))
+        if "style" in sent:
+            if body.style not in ("gtd", "simple"):
+                raise HTTPException(422, "style must be gtd or simple")
+            review["style"] = body.style
         if "areas" in sent:  # null goes back to the defaults
             try:
                 review["areas"] = None if body.areas is None else json.dumps(db.clean_areas(body.areas))

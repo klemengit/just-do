@@ -221,6 +221,8 @@ MIGRATIONS = [
     # Optional screens, per user: Focus and Today. NULL = never set = off (pure GTD).
     ("users", "focus_on", "INTEGER"),
     ("users", "today_on", "INTEGER"),
+    # Style: "gtd" (everything) or "simple" (lists and tasks only). NULL = never set = gtd.
+    ("users", "style", "TEXT"),
     # A suggestion for Clarify on an inbox item (JSON object, see sync.clean_suggestion); NULL = none.
     # Set only through PUT /api/items/{id}/suggestion; cleared when the item leaves the Inbox.
     ("items", "suggestion", "TEXT"),
@@ -810,11 +812,12 @@ def self_json(row: sqlite3.Row) -> dict:
 
 
 def screens_json(row: sqlite3.Row | None) -> dict:
-    """Whether the optional Focus and Today screens are on for the user; both are off until set."""
+    """The user's screen settings: whether Focus and Today are on (both off until set) and the style, gtd or simple."""
     keys = row.keys() if row is not None else ()
     return {
         "focus_on": bool(row["focus_on"]) if "focus_on" in keys else False,
         "today_on": bool(row["today_on"]) if "today_on" in keys else False,
+        "style": "simple" if "style" in keys and row["style"] == "simple" else "gtd",
     }
 
 
