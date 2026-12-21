@@ -120,6 +120,8 @@ class MeBody(BaseModel):
     review_snoozed_until: sync.SafeStrictInt | None = None
     lists_wizard_at: sync.SafeStrictInt | None = None
     areas: list[AreaBody] | None = None
+    focus_on: StrictBool | None = None
+    today_on: StrictBool | None = None
 
 
 class ListCreate(BaseModel):
@@ -368,6 +370,11 @@ def create_app(db_path: str | Path | None = None, web_dir: str | Path | None = N
                 if getattr(body, k) is not None and getattr(body, k) < 0:
                     raise HTTPException(422, f"{k} must be a time in ms or null")
                 review[k] = getattr(body, k)
+        for k in ("focus_on", "today_on"):
+            if k in sent:
+                if getattr(body, k) is None:
+                    raise HTTPException(422, f"{k} must be true or false")
+                review[k] = int(getattr(body, k))
         if "areas" in sent:  # null goes back to the defaults
             try:
                 review["areas"] = None if body.areas is None else json.dumps(db.clean_areas(body.areas))

@@ -218,6 +218,9 @@ MIGRATIONS = [
     ("users", "lists_wizard_at", "INTEGER"),
     # GTD areas, per user: JSON [{"key", "name"}, ...]; NULL = the defaults (Work, Personal) until first edited.
     ("users", "areas", "TEXT"),
+    # Optional screens, per user: Focus and Today. NULL = never set = off (pure GTD).
+    ("users", "focus_on", "INTEGER"),
+    ("users", "today_on", "INTEGER"),
     # A suggestion for Clarify on an inbox item (JSON object, see sync.clean_suggestion); NULL = none.
     # Set only through PUT /api/items/{id}/suggestion; cleared when the item leaves the Inbox.
     ("items", "suggestion", "TEXT"),
@@ -801,7 +804,17 @@ def self_json(row: sqlite3.Row) -> dict:
         "lists_wizard_at": row["lists_wizard_at"] if "lists_wizard_at" in row.keys() else None,
         "focus_limit": row["focus_limit"] if "focus_limit" in row.keys() else 5,
         "areas": areas_of(row),
+        **screens_json(row),
         **review_json(row),
+    }
+
+
+def screens_json(row: sqlite3.Row | None) -> dict:
+    """Whether the optional Focus and Today screens are on for the user; both are off until set."""
+    keys = row.keys() if row is not None else ()
+    return {
+        "focus_on": bool(row["focus_on"]) if "focus_on" in keys else False,
+        "today_on": bool(row["today_on"]) if "today_on" in keys else False,
     }
 
 

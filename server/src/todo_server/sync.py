@@ -633,6 +633,7 @@ def pull(conn: sqlite3.Connection, uid: int, since: int) -> dict:
     return {
         "focus": focus,
         "focus_limit": me["focus_limit"] if me else 5,
+        "screens": db.screens_json(me) if me else None,
         "review": {k: v for k, v in db.review_json(me).items()} if me else None,
         "removed_items": removed,
         "lists": [db.list_json_for(conn, r, uid) for r in list_rows],
