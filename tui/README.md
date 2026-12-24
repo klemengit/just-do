@@ -21,4 +21,11 @@ Other keys in that file are ignored. The app asks for your todo username and pas
 
 The sections need an admin user and the private (tailnet) address. The server refuses them on the public address.
 
+## `jd`: tasks
+
+`jd` shows Inbox, Today and Next in the terminal, with the app's keys: `j`/`k`, `x` tick, `a` add to the Inbox,
+`g i`/`g t`/`g n` screens (also `h`/`l`), `c` + letter for a context on Next (`c a` all), `r` refresh, `q` or Esc quit.
+It uses the standard library only, so it opens at once: it shows the last download and refreshes in the background.
+Sign in once with `jd login` (same address and token files as above). Editing, projects and lists stay in the app.
+
 Tests: `cd tui && uv run pytest -q`.
