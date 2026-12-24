@@ -106,8 +106,8 @@ def open_jd() -> None:
 
 
 def send(summary: str, text: str, wait: bool = True) -> None:
-    """One notification. With `wait`, it has an "Open" button, watched in a thread of its own."""
-    cmd = ["notify-send", "-a", "jd", "-u", "normal", *(["-A", "open=Open"] if wait else []),
+    """One notification. With `wait`, a click opens jd (mako runs the action named "default" on a left click)."""
+    cmd = ["notify-send", "-a", "jd", "-u", "normal", *(["-A", "default=Open"] if wait else []),
            "--", summary, html.escape(text, quote=False)]  # the body is read as markup
 
     def run():
@@ -115,7 +115,7 @@ def send(summary: str, text: str, wait: bool = True) -> None:
             r = subprocess.run(cmd, capture_output=True, text=True)
             if r.returncode:
                 print(f"jd: notify-send failed: {r.stderr.strip()}", file=sys.stderr, flush=True)
-            elif r.stdout.strip() == "open":
+            elif r.stdout.strip() == "default":
                 open_jd()
         except OSError as e:
             print(f"jd: {e}", file=sys.stderr, flush=True)
