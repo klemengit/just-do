@@ -112,8 +112,8 @@ _RULES = [
 ]
 
 
-def find_date(text: str, now: datetime) -> dict | None:
-    """The first date or time phrase: {start, end, phrase, due: "yyyy-mm-dd", remind: local datetime or None}."""
+def find_date(text: str, now: datetime, dropped: set[str] = frozenset()) -> dict | None:
+    """The first date or time phrase not in `dropped` (lower case): {start, end, phrase, due: "yyyy-mm-dd", remind: local datetime or None}."""
     parts: list[tuple] = []  # (start, end, kind, value, is "tonight")
     for regex, kind, fn in _RULES:
         for m in regex.finditer(text):
@@ -136,6 +136,8 @@ def find_date(text: str, now: datetime) -> dict | None:
             got[b[2]], end = b, b[1]
             i += 1
         i += 1
+        if text[a[0]:end].lower() in dropped:
+            continue
         day, time, rel = got.get("date"), got.get("time"), got.get("rel")
         t = time and time[3]
         if t and t.get("bare") and not t["prefixed"] and not day:  # "2-3 items", "page 5-6"
@@ -183,12 +185,12 @@ _PHRASES = [
 ]
 
 
-def find_repeat(text: str) -> dict | None:
-    """The first repeat phrase: {start, end, phrase, rule: "w:1:mo,th"}."""
+def find_repeat(text: str, dropped: set[str] = frozenset()) -> dict | None:
+    """The first repeat phrase not in `dropped` (lower case): {start, end, phrase, rule: "w:1:mo,th"}."""
     best = None
     for regex, fn in _PHRASES:
         m = regex.search(text)
-        if not m or (best and best["start"] <= m.start()):
+        if not m or m[0].lower() in dropped or (best and best["start"] <= m.start()):
             continue
         unit, n, days = fn(m)
         if not 1 <= n <= 365:
@@ -236,15 +238,30 @@ def extract_tags(text: str) -> tuple[str, list[str]]:
     return re.sub(r"\s{2,}", " ", out).strip(), tags
 
 
-def parse(raw: str, now: datetime) -> tuple[str, dict]:
+def detect(raw: str, now: datetime, dropped: set[str] | None = None) -> tuple[dict | None, dict | None]:
+    """The date match and the repeat match in `raw`, leaving out the phrases the user dropped.
+
+    `dropped` holds phrases in lower case; those no longer in the text are removed from it (as in the web app).
+    """
+    dropped = set() if dropped is None else dropped
+    low = raw.lower()
+    dropped.difference_update({p for p in dropped if p not in low})
+    rep = find_repeat(raw, dropped)
+    # blank out repeat phrases (dropped ones too) so "every monday" is not read as the date "monday"
+    spans = [(rep["start"], rep["end"])] if rep else []
+    spans += [m.span() for p in dropped if find_repeat(p) for m in re.finditer(re.escape(p), raw, re.I)]
+    masked = raw
+    for a, b in spans:
+        masked = masked[:a] + " " * (b - a) + masked[b:]
+    return find_date(masked, now, dropped), rep
+
+
+def parse(raw: str, now: datetime, dropped: set[str] | None = None) -> tuple[str, dict]:
     """`raw` without its date, repeat and #tag words, and the fields they set (due, remind_at, repeat, tags).
 
     The text may come back empty (only tags were typed). A date phrase alone stays as the text.
     """
-    rep = find_repeat(raw)
-    # blank out the repeat phrase so "every monday" is not read as the date "monday"
-    masked = raw[:rep["start"]] + " " * (rep["end"] - rep["start"]) + raw[rep["end"]:] if rep else raw
-    found = find_date(masked, now)
+    found, rep = detect(raw, now, dropped)
     fields: dict = {}
     if found:
         fields["due"] = found["due"]

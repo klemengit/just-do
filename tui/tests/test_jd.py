@@ -196,3 +196,28 @@ def test_wrap_and_row_moves():
     assert tasks.row_move(text, 2, 8, "end") == 7  # not onto the next row
     assert tasks.row_move(text, 10, 8, "end") == 13 and tasks.row_move(text, 10, 8, "home") == 8
     assert tasks.row_move(text, 16, 8, "down") == 16
+
+
+def test_parse_with_dropped_phrases():
+    dropped = {"friday"}
+    assert quickadd.parse("call Bob friday about invoice", NOW, dropped) == ("call Bob friday about invoice", {})
+    assert dropped == {"friday"}  # kept while the phrase is in the text
+    # a different phrase is found again, the dropped one stays in the text
+    assert quickadd.parse("call Friday tomorrow", NOW, dropped) == ("call Friday", {"due": "2026-11-17"})
+    assert quickadd.parse("call Bob", NOW, dropped) == ("call Bob", {}) and not dropped
+    # a dropped repeat is not read again as a plain weekday
+    assert quickadd.parse("gym every monday", NOW, {"every monday"}) == ("gym every monday", {})
+
+
+def test_date_hint():
+    at = datetime(2026, 11, 16, 9, 0)
+    assert tasks.date_hint(*quickadd.detect("x friday at 9", at), at.date()) == [("due ", "Fri 20.11"), ("remind ", "9:00")]
+    assert tasks.date_hint(*quickadd.detect("x 5.1.", at), at.date()) == [("due ", "Tue 5.1.2027")]
+    assert tasks.date_hint(None, None, at.date()) == []
+
+
+def test_area_is_not_set_on_a_step():
+    app = tasks.App.__new__(tasks.App)
+    app.model, app.msg = model(), ""
+    app.edit_area(None, app.model.items["draft"])
+    assert app.msg == "A step's area is its project's"

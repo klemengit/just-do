@@ -4,7 +4,7 @@ Standard library only, so it starts at once. It shows the last downloaded data f
 background. Today, Next and Projects can be
 filtered by area (Work, Personal ...). Enter shows a task's details, with a wrapping editor for its text and notes.
 Ticking, adding, editing and moving a task go straight to the server; dates, repeats and #tags typed in the text are
-read as in the web app. Settings and token are shared with `just-do` (~/.config/just-do/); `jd login` signs in.
+read as in the web app (^d in the editor keeps a phrase as text). Settings and token are shared with `just-do` (~/.config/just-do/); `jd login` signs in.
 """
 
 from __future__ import annotations
@@ -41,7 +41,7 @@ PALETTES = {
 LOOK: dict[tuple[str, bool], int] = {}  # (colour name, on the selected row) -> attribute; filled by setup_colours
 KEYS = [("j k  ↓ ↑", "move"), ("gg  G", "first, last"), ("h l  ← →  Tab", "previous, next screen"),
         ("g+letter  1-9", "go to a screen"), ("gp", "on a step: open its project"),
-        ("⏎", "open a project, or a task's details"), ("esc  h", "back (in details); esc quits a list"), ("x  Space", "done"), ("a", "add"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
+        ("⏎", "open a project, or a task's details"), ("esc  h", "back (in details); esc quits a list"), ("x  Space", "done"), ("a", "add; area (in details)"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
         ("n", "notes (in details)"), ("A", "area"), ("c+letter", "context in Next (ca: all)"), ("r", "refresh"), ("?", "this list"), ("q", "quit")]
 
 
@@ -166,6 +166,35 @@ def summary(text: str, fields: dict) -> str:
     if fields.get("repeat"):
         out.append(f"repeats {quickadd.describe(fields['repeat']).lower()}")
     return " · ".join(out + [f"#{t}" for t in fields.get("tags") or []])
+
+
+def date_hint(found: dict | None, rep: dict | None, today: date) -> list[tuple[str, str]]:
+    """(label, value) pairs saying what the phrases found in the editor will set."""
+    if not found and not rep:
+        return []
+    d = date.fromisoformat(found["due"] if found else quickadd.first_occurrence(rep["rule"], today))
+    year = "" if d.year == today.year else f".{d.year}"
+    out = [("due ", f"{day_name(d.isoformat())[:3]} {d.day}.{d.month}{year}")]
+    if found and (at := found["remind"]):
+        out.append(("remind ", f"{at.hour}:{at.minute:02}"))
+    if rep:
+        out.append(("repeats ", quickadd.describe(rep["rule"]).lower()))
+    return out
+
+
+def put_marked(scr, y: int, x: int, text: str, a: int, b: int, spans: list[tuple[int, int]]) -> None:
+    """text[a:b] at (y, x), the parts inside `spans` in yellow and underlined."""
+    cuts = sorted({a, b, *(p for span in spans for p in span if a < p < b)})
+    for lo, hi in zip(cuts, cuts[1:]):
+        marked = any(s <= lo < e for s, e in spans)
+        x = put(scr, y, x, text[lo:hi].replace("\t", " "),
+                look("yellow") | curses.A_UNDERLINE if marked else look("fg"))
+
+
+def put_hint(scr, y: int, x: int, hint: list[tuple[str, str]]) -> None:
+    for n, (label, value) in enumerate(hint):
+        x = put(scr, y, x, (" · " if n else "") + label, look("muted"))
+        x = put(scr, y, x, value, look("yellow"))
 
 
 # ---- server ---------------------------------------------------------------
@@ -621,7 +650,7 @@ class App:
             fields.append(("Context", "@" + ctx, "green"))
         area = next((a["name"] for a in m.areas() if a["key"] == m.area_of(i)), None)
         if area:
-            fields.append(("Area", area, "fg"))
+            fields.append(("Area", area + (" · from the project" if m.parent(i) else ""), "fg"))
         if m.state(i) == "waiting":
             who = f" for {i['waiting_for']}" if i.get("waiting_for") else ""
             when = f" · {day_name(i['state_date'])}" if i.get("state_date") else ""
@@ -641,7 +670,7 @@ class App:
             out += [[(2, notes[a:b], look("fg"))] for a, b in wrap(notes, width)]
         return out
 
-    def draw_detail(self, scr) -> None:
+    def draw_detail(self, scr, refresh: bool = True) -> None:
         h, w = scr.getmaxyx()
         i = self.model.items[self.detail]
         rule(scr, 1, self.heading(i))
@@ -651,25 +680,44 @@ class App:
         for y, line in enumerate(lines[self.scroll:self.scroll + room], 3):
             for x, text, attr in line:
                 put(scr, y, x, text, attr)
-        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), ("d", "due"), ("m", "move"), ("x", "done"), ("esc", "back")])
-        scr.refresh()
+        area = [] if self.model.parent(i) else [("a", "area")]
+        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), ("d", "due"), ("m", "move"), *area, ("x", "done"), ("esc", "back")])
+        if refresh:
+            scr.refresh()
 
-    def prompt(self, scr, label: str, initial: str = "", box: str | None = None) -> str | None:
+    def prompt(self, scr, label: str, initial: str = "", box: str | None = None,
+               dropped: set[str] | None = None) -> str | None:
         """Line editor; the stripped text, or None when cancelled with Esc.
 
         On the help line, scrolling sideways; with `box` (a heading) on its own screen, wrapped over rows.
+        With `dropped`, date and repeat phrases are marked once the text is changed; Ctrl+D adds them to `dropped`.
         """
         curses.curs_set(1)
         text, pos, off = initial, len(initial), 0
         while True:
             h, w = scr.getmaxyx()
+            found = rep = None
+            if dropped is not None and text != initial:
+                now = datetime.now()
+                found, rep = quickadd.detect(text, now, dropped)
+            hint = date_hint(found, rep, date.today())
+            spans = [(m["start"], m["end"]) for m in (found, rep) if m]
             if box is None:
-                room = max(1, w - 4 - len(label))
+                drop = [("  ^d ", "keep as text")] if hint else []
+                wide = sum(len(a) + len(b) for a, b in hint + drop) + 3 * max(0, len(hint) - 1)
+                beside = bool(hint) and w - 6 - len(label) - wide >= 20  # else the hint goes on the row below
+                room = max(1, w - 4 - len(label) - (wide + 2 if beside else 0))
                 off = max(min(off, pos), pos - room + 1)  # scroll so the cursor stays visible
-                scr.move(h - 2, 0)
-                scr.clrtoeol()
+                for y in (h - 2, h - 1):
+                    scr.move(y, 0)
+                    scr.clrtoeol()
                 x = put(scr, h - 2, 2, label, look("muted"))
-                put(scr, h - 2, x, text[off:off + room], look("fg"))
+                put_marked(scr, h - 2, x, text, off, min(len(text), off + room), spans)
+                if hint:
+                    hy, hx = h - 2 if beside else h - 1, max(2, w - 2 - wide)
+                    put_hint(scr, hy, hx, hint)
+                    hx += wide - sum(len(a) + len(b) for a, b in drop)
+                    put(scr, hy, put(scr, hy, hx + 2, "^d", look("fg")) + 1, "keep as text", look("muted"))
                 scr.move(h - 2, min(w - 1, x + pos - off))
             else:
                 width = max(1, w - 5)  # one column stays free for the cursor at the end of a full row
@@ -680,10 +728,14 @@ class App:
                 scr.erase()
                 rule(scr, 1, box)
                 put(scr, 3, 2, label, look("muted"))
-                for y, (a, b) in enumerate(rows[off:off + room], 4):
-                    put(scr, y, 2, text[a:b].replace("\t", " "), look("fg"))
-                x = put(scr, h - 2, put(scr, h - 2, 2, "⏎", look("fg")) + 1, "save", look("muted")) + 2
-                put(scr, h - 2, put(scr, h - 2, x, "esc", look("fg")) + 1, "cancel", look("muted"))
+                shown = rows[off:off + room]
+                for y, (a, b) in enumerate(shown, 4):
+                    put_marked(scr, y, 2, text, a, b, spans)
+                put_hint(scr, min(4 + len(shown) + 1, h - 3), 2, hint)
+                keys = [("⏎", "save"), *([("^d", "keep as text")] if hint else []), ("esc", "cancel")]
+                x = 2
+                for key, what in keys:
+                    x = put(scr, h - 2, put(scr, h - 2, x, key, look("fg")) + 1, what, look("muted")) + 2
                 scr.move(max(0, min(h - 1, 4 + k - off)), max(0, min(w - 1, 2 + pos - rows[k][0])))
             scr.refresh()
             try:
@@ -707,6 +759,9 @@ class App:
                 text = text[:pos] + text[pos + 1:]
             elif ch == "\x15":  # Ctrl+U
                 text, pos = "", 0
+            elif ch == "\x04":  # Ctrl+D: the marked phrases stay plain text
+                if dropped is not None:
+                    dropped.update(m["phrase"].lower() for m in (found, rep) if m)
             elif ch == curses.KEY_LEFT:
                 pos = max(0, pos - 1)
             elif ch == curses.KEY_RIGHT:
@@ -733,13 +788,14 @@ class App:
     def edit_text(self, scr, i: dict, listing: bool, box: str | None = None):
         key = "name" if listing and i.get("name") else "text"  # a project row shows its name
         old = i.get(key) or ""
-        new = self.prompt(scr, "Text" if box else "Edit: ", old, box)
+        dropped: set[str] = set()
+        new = self.prompt(scr, "Text" if box else "Edit: ", old, box, None if listing else dropped)
         if not new or new == old.strip():
             return
         if listing:
             self.patch(i["id"], {key: new}, f"Saved: {new}")
             return
-        text, found = quickadd.parse(new, datetime.now())
+        text, found = quickadd.parse(new, datetime.now(), dropped)
         if not text:
             return
         if "remind_at" in found:
@@ -756,11 +812,12 @@ class App:
 
     def add(self, scr):
         pr = self.model.items.get(self.project or "")
-        raw = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ")
+        dropped: set[str] = set()
+        raw = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ", dropped=dropped)
         lid = pr["list_id"] if pr else self.model.inbox_id()
         if not raw or not lid:
             return
-        text, found = quickadd.parse(raw, datetime.now())
+        text, found = quickadd.parse(raw, datetime.now(), dropped)
         if not text:
             return
         body = {"id": str(uuid.uuid4()), "list_id": lid, "text": text, **found, "ts": int(time.time() * 1000)}
@@ -797,6 +854,8 @@ class App:
             self.edit_due(scr, i)
         elif ch == "m":
             self.move(scr, i)
+        elif ch == "a":
+            self.edit_area(scr, i)
         elif ch == "x":
             self.done(i)
             self.close_detail()
@@ -818,6 +877,59 @@ class App:
             self.msg = Err(f"Not a date: {text}")
         elif due != (old or None):
             self.patch(i["id"], {"due": due}, f"Due {due}: {i.get('text')}" if due else f"No due date: {i.get('text')}")
+
+    def edit_area(self, scr, i: dict):
+        """A small picker over the details. A project step has its project's area, so it offers none (as the app)."""
+        if self.model.parent(i):
+            self.msg = "A step's area is its project's"
+            return
+        now = i.get("area")
+        choices = [(None, "No area"), *[(a["key"], a["name"]) for a in self.model.areas()]]
+        if len(choices) == 1 and not now:
+            return
+        keys = [k for k, _ in choices]
+        cur = keys.index(now) if now in keys else 0
+        while True:
+            self.draw_detail(scr, refresh=False)
+            h, w = scr.getmaxyx()
+            room = max(1, min(len(choices), h - 5))
+            start = max(0, cur - room + 1)
+            top = max(1, h - 4 - room)
+            for y in range(top, h):
+                scr.move(y, 0)
+                scr.clrtoeol()
+            rule(scr, top, "Area")
+            for y, n in enumerate(range(start, start + room), top + 1):
+                sel = n == cur
+                if sel:
+                    select_row(scr, y)
+                key, name = choices[n]
+                x = put(scr, y, 2, str(n) if n <= 9 else " ", look("dim", sel)) + 2
+                x = put(scr, y, x, name, look("fg", sel, bold=sel)) + 1
+                if key == now:
+                    put(scr, y, x, "●", look("green", sel))
+            x = 2
+            for k, what in (("j/k", "move"), ("⏎", "pick"), ("esc", "cancel")):
+                x = put(scr, h - 2, put(scr, h - 2, x, k, look("fg")) + 1, what, look("muted")) + 2
+            scr.refresh()
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                continue
+            if ch == "\x1b":
+                return
+            if ch in ("j", curses.KEY_DOWN):
+                cur = min(cur + 1, len(choices) - 1)
+            elif ch in ("k", curses.KEY_UP):
+                cur = max(cur - 1, 0)
+            elif ch in ("\n", "\r", curses.KEY_ENTER):
+                break
+            elif isinstance(ch, str) and ch in "0123456789" and int(ch) < len(choices):
+                cur = int(ch)
+                break
+        key, name = choices[cur]
+        if key != now:
+            self.patch(i["id"], {"area": key}, f"Area {name}: {i.get('text')}" if key else f"No area: {i.get('text')}")
 
     def pick(self, scr, title: str, targets: list[tuple]) -> tuple | None:
         """A list over the rows, narrowed by typing; the chosen (kind, id, name), or None on Esc."""

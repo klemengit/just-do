@@ -38,6 +38,7 @@ opens its project.
 It uses the standard library only, so it opens at once: it shows the last download and refreshes in the background.
 `jd --bar` prints the Today count (the Inbox count when Today is off) for a Waybar custom module (`return-type: json`); jd sends signal 20 on quit.
 Sign in once with `jd login` (same address and token files as above). Other editing and lists stay in the app.
+In the details `a` sets the area (`0` none, `1`-`9`; a project step follows its project). While typing in `a`/`e`, a found date or repeat is marked; `Ctrl+D` keeps it as text.
 
 `m` moves the task to an open project (as its last step), out of its project ("No project") or to another of your own
 task lists: type to filter, Up/Down (or `Ctrl+N`/`Ctrl+P`) move, Enter picks, Esc cancels.
