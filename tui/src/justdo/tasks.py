@@ -5,33 +5,32 @@ background. Today, Next and Projects can be
 filtered by area (Work, Personal ...). Enter shows a task's details, with a wrapping editor for its text and notes.
 Ticking, adding, editing and moving a task go straight to the server; dates, repeats and #tags typed in the text are
 read as in the web app (^d in the editor keeps a phrase as text). Settings and token are shared with `just-do` (~/.config/just-do/); `jd login` signs in.
+
+Import only what the first frame needs; anything else is imported in the function that uses it (see test_startup).
 """
 
 from __future__ import annotations
 
 import curses
-import getpass
 import json
 import locale
 import os
 import re
-import subprocess
 import sys
 import threading
 import time
 import unicodedata
-import urllib.error
-import urllib.request
-import uuid
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import quickadd, store
+from . import store
 
 VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n"), ("projects", "Projects", "p")]
 DEFAULT_AREAS = [{"key": "work", "name": "Work"}, {"key": "personal", "name": "Personal"}]
 ICON = "\U000f0752"
 # the colours of the just-os `jos` apps (Tokyo Night, and Tokyo Night Day in the light theme)
+MESSAGE_SECONDS = 2.0  # how long a result stays on the bottom line; errors stay until the next key
+BUSY = ("Loading…", "Refreshing…")  # these stay until the download ends
 PALETTES = {
     "dark": {"fg": "c0caf5", "muted": "565f89", "dim": "3b4261", "sel": "292e42", "blue": "7aa2f7",
              "green": "9ece6a", "yellow": "e0af68", "red": "f7768e", "magenta": "bb9af7"},
@@ -158,6 +157,8 @@ def clock(iso: str) -> str:
 
 def summary(text: str, fields: dict) -> str:
     """The text and what was read out of it, for the message line."""
+    from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
     out = [text]
     if fields.get("due"):
         out.append(f"due {day_name(fields['due'])}")
@@ -172,6 +173,8 @@ def date_hint(found: dict | None, rep: dict | None, today: date) -> list[tuple[s
     """(label, value) pairs saying what the phrases found in the editor will set."""
     if not found and not rep:
         return []
+    from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
     d = date.fromisoformat(found["due"] if found else quickadd.first_occurrence(rep["rule"], today))
     year = "" if d.year == today.year else f".{d.year}"
     out = [("due ", f"{day_name(d.isoformat())[:3]} {d.day}.{d.month}{year}")]
@@ -204,6 +207,9 @@ class Failed(Exception):
 
 
 def call(server: str, token: str | None, method: str, path: str, body=None, timeout: float = 15):
+    import urllib.error  # imported here: keeps startup fast (see test_startup)
+    import urllib.request  # imported here: keeps startup fast (see test_startup)
+
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(server + path, data=data, method=method)
     req.add_header("content-type", "application/json")
@@ -324,6 +330,16 @@ class Model:
         ks = [i for i in self.items.values() if i.get("parent_id") == pid and self.parent(i)]
         return sorted(ks, key=lambda k: (k.get("position") or 0, k.get("created_at") or 0))
 
+    def children(self) -> dict[str, list[dict]]:
+        """`kids` of every parent in one pass, for the screens that ask about all items."""
+        out: dict[str, list[dict]] = {}
+        for i in self.items.values():
+            if self.parent(i):
+                out.setdefault(i["parent_id"], []).append(i)
+        for ks in out.values():
+            ks.sort(key=lambda k: (k.get("position") or 0, k.get("created_at") or 0))
+        return out
+
     @staticmethod
     def state(i) -> str:
         return i.get("state") or "normal"
@@ -332,10 +348,11 @@ class Model:
         p = self.parent(i)
         return bool(p) and self.state(p) == "later"
 
-    def is_project(self, i) -> bool:
+    def is_project(self, i, children: dict | None = None) -> bool:
         l = self.lists.get(i.get("list_id"))
         own = bool(l) and (l["id"] == self.me.get("tasks_id") or l["id"] == self.inbox_id())
-        return self.task_list(i) and not self.parent(i) and own and (i.get("kind") == "project" or bool(self.kids(i["id"])))
+        return (self.task_list(i) and not self.parent(i) and own and (i.get("kind") == "project"
+                or bool(self.kids(i["id"]) if children is None else children.get(i["id"]))))
 
     def views(self) -> list[tuple]:
         """The screens, as in the app: Today only when the user turned it on."""
@@ -366,17 +383,18 @@ class Model:
             out = [i for i in self.items.values() if self.task_list(i) and self.state(i) != "later" and not self.hidden_by_parent(i)
                    and ((i.get("due") and i["due"][:10] <= today) or (self.state(i) == "waiting" and (i.get("state_date") or "9") <= today))]
             return sorted(out, key=lambda i: ((i.get("due") or i.get("state_date") or ""), *order(i)))
+        tree = self.children()
         if name == "projects":
-            return sorted((i for i in self.items.values() if self.state(i) != "later" and not i.get("done") and self.is_project(i)), key=order)
+            return sorted((i for i in self.items.values() if self.state(i) != "later" and not i.get("done") and self.is_project(i, tree)), key=order)
         # next: the next actions of To do projects, then single To do tasks of the Tasks list
         todo = lambda k: self.state(k) == "normal"  # noqa: E731
         out = []
-        for p in sorted((i for i in self.items.values() if self.state(i) == "normal" and self.is_project(i)), key=order):
-            steps = [k for k in self.kids(p["id"]) if todo(k)]
+        for p in sorted((i for i in self.items.values() if self.state(i) == "normal" and self.is_project(i, tree)), key=order):
+            steps = [k for k in tree.get(p["id"], []) if todo(k)]
             out += steps if p.get("parallel") else steps[:1]
         tid = self.me.get("tasks_id")
         out += sorted((i for i in self.items.values() if i.get("list_id") == tid and todo(i) and not self.parent(i)
-                       and not self.is_project(i) and i.get("kind") != "reference"), key=order)
+                       and not self.is_project(i, tree) and i.get("kind") != "reference"), key=order)
         return out
 
     # moving a task (the same targets and fields as the app's "Move to project" and "Move to" sheets)
@@ -463,6 +481,24 @@ class App:
         self.lock = threading.Lock()
         self.dirty = True
 
+    @property
+    def msg(self) -> str:
+        """The bottom line's message; "" for none."""
+        return self._msg[0]
+
+    @msg.setter
+    def msg(self, text: str):
+        stays = not text or isinstance(text, Err) or text in BUSY
+        self._msg = (text, None if stays else time.monotonic() + MESSAGE_SECONDS)  # one value: threads set it too
+
+    def expire_msg(self) -> bool:
+        """Drop a message whose time is up; True when the screen has to be drawn again."""
+        until = self._msg[1]
+        if until is None or time.monotonic() < until:
+            return False
+        self.msg = ""
+        return True
+
     # background work
     def refresh(self):
         def run():
@@ -470,7 +506,7 @@ class App:
                 data = download(self.server, self.token)
                 with self.lock:
                     self.model, self.loaded = Model(data), True
-                    if self.msg in ("Loading…", "Refreshing…"):  # the result of a change stays until the next key
+                    if self.msg in BUSY:  # the result of a change stays for its own time
                         self.msg = ""
             except Failed as e:
                 with self.lock:
@@ -636,6 +672,8 @@ class App:
 
     def detail_lines(self, i: dict, width: int) -> list[list[tuple[int, str, int]]]:
         """The details as screen rows of (column, text, attribute)."""
+        from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
         m = self.model
         text = i.get("text") or ""
         out = [[(2, text[a:b], look("fg", bold=True))] for a, b in wrap(text, width)] + [[]]
@@ -692,6 +730,8 @@ class App:
         On the help line, scrolling sideways; with `box` (a heading) on its own screen, wrapped over rows.
         With `dropped`, date and repeat phrases are marked once the text is changed; Ctrl+D adds them to `dropped`.
         """
+        from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
         curses.curs_set(1)
         text, pos, off = initial, len(initial), 0
         while True:
@@ -795,6 +835,8 @@ class App:
         if listing:
             self.patch(i["id"], {key: new}, f"Saved: {new}")
             return
+        from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
         text, found = quickadd.parse(new, datetime.now(), dropped)
         if not text:
             return
@@ -811,6 +853,10 @@ class App:
             self.patch(i["id"], {"notes": new}, "Notes saved")
 
     def add(self, scr):
+        import uuid  # imported here: keeps startup fast (see test_startup)
+
+        from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
         pr = self.model.items.get(self.project or "")
         dropped: set[str] = set()
         raw = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ", dropped=dropped)
@@ -1012,9 +1058,14 @@ class App:
         curses.curs_set(0)
         setup_colours()
         scr.timeout(150)
+        with self.lock:
+            self.draw(scr)  # the cached data, before the download thread starts to import the network modules
+        self.dirty = False
         self.refresh()
         pending = ""
         while True:
+            if self.expire_msg():
+                self.dirty = True
             if self.dirty:
                 with self.lock:
                     self.draw(scr)
@@ -1027,7 +1078,7 @@ class App:
             if self.help:  # any key closes the key list
                 self.help = ch == curses.KEY_RESIZE
                 continue
-            if ch != curses.KEY_RESIZE and self.msg not in ("Loading…", "Refreshing…"):
+            if ch != curses.KEY_RESIZE and self.msg not in BUSY:
                 self.msg = ""
             if self.detail:
                 if not self.detail_key(scr, ch):
@@ -1100,6 +1151,8 @@ class App:
 
 
 def login(server: str) -> None:
+    import getpass  # imported here: keeps startup fast (see test_startup)
+
     user = input(f"Sign in to {server}\nusername [{store.last_username()}]: ").strip() or store.last_username()
     pw = getpass.getpass("password: ")
     try:
@@ -1132,8 +1185,25 @@ def bar_status(server: str, token: str | None) -> None:
     print(json.dumps({"text": ICON, "tooltip": tip, "class": cls}))
 
 
+def bench() -> None:
+    """`jd --bench`: where the start time goes, in ms."""
+    import subprocess  # imported here: keeps startup fast (see test_startup)
+
+    def timed(label: str, fn):
+        t = time.perf_counter()
+        out = fn()
+        print(f"{label:<28}{(time.perf_counter() - t) * 1000:7.1f} ms")
+        return out
+
+    timed("python + import (new run)", lambda: subprocess.run([sys.executable, "-c", "import justdo.tasks"], check=True))
+    m = timed("cache load + model", lambda: Model(load_cache() or {}))
+    timed(f"all views ({len(m.items)} items)", lambda: [m.view(v) for v, _, _ in VIEWS])
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["--bench"]:
+        return bench()
     server = store.resolve_server(None)
     if not server:
         sys.exit("jd: no server address. Create it once:\n\n"
@@ -1148,6 +1218,8 @@ def main(argv: list[str] | None = None) -> None:
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
     curses.wrapper(App(server, token).run)
+    import subprocess  # imported here: keeps startup fast (see test_startup)
+
     # ask the bar module (signal 20) to read the new count
     subprocess.run(["pkill", "-RTMIN+20", "-x", "waybar"], stderr=subprocess.DEVNULL)
 

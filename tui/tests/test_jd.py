@@ -221,3 +221,16 @@ def test_area_is_not_set_on_a_step():
     app.model, app.msg = model(), ""
     app.edit_area(None, app.model.items["draft"])
     assert app.msg == "A step's area is its project's"
+
+
+def test_messages_time_out_but_errors_stay(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(tasks.time, "monotonic", lambda: now[0])
+    app = tasks.App.__new__(tasks.App)
+    for text in ("Notes saved", tasks.Err("Not saved"), "Loading…"):
+        app.msg = text
+        assert not app.expire_msg()
+        now[0] += tasks.MESSAGE_SECONDS
+        expired = text == "Notes saved"
+        assert app.expire_msg() == expired
+        assert app.msg == ("" if expired else text)

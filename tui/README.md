@@ -43,6 +43,12 @@ In the details `a` sets the area (`0` none, `1`-`9`; a project step follows its 
 `m` moves the task to an open project (as its last step), out of its project ("No project") or to another of your own
 task lists: type to filter, Up/Down (or `Ctrl+N`/`Ctrl+P`) move, Enter picks, Esc cancels.
 
+### Speed
+
+At import time `jd` loads only what the first frame (drawn from the cache) needs. Network, typed-text parsing and
+similar modules are imported in the function that uses them. `tests/test_startup.py` fails when one of them is
+imported at start again, or when the import or the screen rules get much slower. `jd --bench` prints the times.
+
 `d` takes `today`, `tomorrow`, a weekday, `next week`, `in 3 days`, `25.12`, `25.12.2027` or `2027-01-31` (English,
 as in the app); an empty line clears the date. In a prompt: arrows, Home/End, `Ctrl+U` clears, Enter saves, Esc cancels.
 
