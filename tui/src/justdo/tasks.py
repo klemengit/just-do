@@ -2,7 +2,7 @@
 
 Standard library only, so it starts at once. It shows the last downloaded data first and refreshes in the
 background. Today, Next and Projects can be
-filtered by area (Work, Personal ...). Ticking and adding go straight to the server. Settings and token are shared with `just-do`
+filtered by area (Work, Personal ...). Ticking, adding, editing text and due dates go straight to the server. Settings and token are shared with `just-do`
 (~/.config/just-do/); `jd login` signs in.
 """
 
@@ -13,6 +13,7 @@ import getpass
 import json
 import locale
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -21,7 +22,7 @@ import unicodedata
 import urllib.error
 import urllib.request
 import uuid
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 from . import store
@@ -36,7 +37,7 @@ def col(n: int) -> int:
     return curses.color_pair(n) if curses.has_colors() else 0
 
 
-HELP = "j/k move  x tick  a add  Enter open  Esc back  g+letter/1-9 screen  A area  c+letter context  r refresh  q quit"
+HELP = "j/k move  x tick  a add  e edit  d due  Enter open  Esc back  g+letter/1-9 screen  A area  c+letter context  r refresh  q quit"
 
 
 # ---- server ---------------------------------------------------------------
@@ -220,6 +221,42 @@ class Model:
         return out
 
 
+# ---- dates ------------------------------------------------------------------
+
+WEEKDAYS = {name: n for n, names in enumerate(
+    ("mon monday", "tue tues tuesday", "wed weds wednesday", "thu thur thurs thursday", "fri friday",
+     "sat saturday", "sun sunday")) for name in names.split()}
+
+
+def parse_due(text: str, today: date) -> str | None:
+    """The date in `text` as yyyy-mm-dd, None when it is not a date (the date rules of web/todo/dates.js)."""
+    s = " ".join(text.lower().split())
+    days = lambda n: (today + timedelta(days=n)).isoformat()  # noqa: E731
+    try:
+        if s in ("today", "tod", "tonight"):
+            return days(0)
+        if s in ("tomorrow", "tom", "tmrw", "tmr"):
+            return days(1)
+        if s == "next week":
+            return days(7 - today.weekday())
+        if (wd := WEEKDAYS.get(s.removeprefix("next "))) is not None:
+            return days((wd - today.weekday()) % 7 or 7)
+        if m := re.fullmatch(r"in (\d+|an?) (day|week)s?", s):
+            n = int(m[1]) if m[1].isdigit() else 1
+            return days(n * (7 if m[2] == "week" else 1))
+        if re.fullmatch(r"\d{4}-\d\d-\d\d", s):
+            return date.fromisoformat(s).isoformat()
+        if m := re.fullmatch(r"(\d{1,2})(?:\.\s*(\d{1,2})\.?(?:\s*(\d{4}))?|/(\d{1,2})(?:/(\d{4}))?)", s):
+            day, month, year = int(m[1]), int(m[2] or m[4]), m[3] or m[5]
+            d = date(int(year or today.year), month, day)
+            if not year and d < today:  # without a year: the next one that is not in the past
+                d = d.replace(year=d.year + 1)
+            return d.isoformat()
+    except (ValueError, OverflowError):
+        pass
+    return None
+
+
 # ---- screen -------------------------------------------------------------------
 
 class App:
@@ -381,30 +418,72 @@ class App:
         put(h - 1, 1, self.msg or HELP, curses.A_DIM)
         scr.refresh()
 
-    def prompt(self, scr, label: str) -> str:
-        h, w = scr.getmaxyx()
+    def prompt(self, scr, label: str, initial: str = "") -> str | None:
+        """One-line editor on the bottom line; the stripped text, or None when cancelled with Esc."""
         curses.curs_set(1)
-        text = ""
+        text, pos, off = initial, len(initial), 0
         while True:
+            h, w = scr.getmaxyx()
+            room = max(1, w - 2 - len(label))
+            off = max(min(off, pos), pos - room + 1)  # scroll so the cursor stays visible
             scr.move(h - 1, 0)
             scr.clrtoeol()
-            scr.addnstr(h - 1, 1, label + text, w - 2)
+            scr.addnstr(h - 1, 1, label + text[off:off + room], w - 2)
+            scr.move(h - 1, min(w - 1, 1 + len(label) + pos - off))
             scr.refresh()
             try:
                 ch = scr.get_wch()
             except curses.error:  # the 150 ms key timeout of the main loop
                 continue
-            if ch in ("\n", "\r"):
+            if ch in ("\n", "\r", curses.KEY_ENTER):
                 break
             if ch == "\x1b":
-                text = ""
+                text = None
                 break
             if ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
-                text = text[:-1]
+                if pos:
+                    text, pos = text[:pos - 1] + text[pos:], pos - 1
+            elif ch == curses.KEY_DC:
+                text = text[:pos] + text[pos + 1:]
+            elif ch == "\x15":  # Ctrl+U
+                text, pos = "", 0
+            elif ch == curses.KEY_LEFT:
+                pos = max(0, pos - 1)
+            elif ch == curses.KEY_RIGHT:
+                pos = min(len(text), pos + 1)
+            elif ch in ("\x01", curses.KEY_HOME):
+                pos = 0
+            elif ch in ("\x05", curses.KEY_END):
+                pos = len(text)
             elif isinstance(ch, str) and ch.isprintable():
-                text += ch
+                text, pos = text[:pos] + ch + text[pos:], pos + 1
         curses.curs_set(0)
-        return text.strip()
+        return None if text is None else text.strip()
+
+    def patch(self, item_id: str, fields: dict, ok: str):
+        """Show the change at once, then send it."""
+        with self.lock:
+            if item_id in self.model.items:
+                self.model.items[item_id].update(fields)
+        self.write(lambda: call(self.server, self.token, "PATCH", f"/api/items/{item_id}", fields), ok)
+
+    def edit_text(self, scr, i: dict, listing: bool):
+        key = "name" if listing and i.get("name") else "text"  # a project row shows its name
+        old = i.get(key) or ""
+        new = self.prompt(scr, "Edit: ", old)
+        if new and new != old.strip():
+            self.patch(i["id"], {key: new}, f"Saved: {new}")
+
+    def edit_due(self, scr, i: dict):
+        old = (i.get("due") or "")[:10]
+        text = self.prompt(scr, "Due: ", old)
+        if text is None:
+            return
+        due = parse_due(text, date.today()) if text else None
+        if text and not due:
+            self.msg = f"Not a date: {text}"
+        elif due != (old or None):
+            self.patch(i["id"], {"due": due}, f"Due {due}: {i.get('text')}" if due else f"No due date: {i.get('text')}")
 
     def run(self, scr):
         curses.curs_set(0)
@@ -480,6 +559,10 @@ class App:
                         self.model.items.pop(i["id"], None)
                 self.write(lambda i=i: call(self.server, self.token, "PATCH", f"/api/items/{i['id']}", {"done": True}),
                            f"Done: {i.get('text')}")
+            elif ch == "e" and rs:
+                self.edit_text(scr, rs[self.cur], listing)
+            elif ch == "d" and rs and not listing:
+                self.edit_due(scr, rs[self.cur])
             elif ch == "a":
                 pr = self.model.items.get(self.project or "")
                 text = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ")
@@ -528,7 +611,7 @@ def bar_status(server: str, token: str | None) -> None:
     tip = "  ".join(f"{name} {n[v]}" for v, name, _ in m.views())
     if not m.me.get("today_on") and n["today"]:
         tip += f"\nDue {n['today']}"
-    print(json.dumps({"text": f"\u2713 {shown}" if shown else "\u2713", "tooltip": tip,
+    print(json.dumps({"text": f"\U000f0752 {shown}" if shown else "\U000f0752", "tooltip": tip,
                       "class": "due" if n["today"] else "clear"}))
 
 

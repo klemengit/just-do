@@ -1,5 +1,9 @@
 """`jd`: the screen rules on a hand-built download (area filter, Projects list, counts)."""
 
+from datetime import date
+
+import pytest
+
 from justdo import tasks
 
 
@@ -50,3 +54,15 @@ def test_projects_and_counts():
     app = tasks.App.__new__(tasks.App)
     app.model, app.area = m, "work"
     assert app.counts() == {"inbox": 1, "today": 0, "next": 2, "projects": 1}
+
+
+@pytest.mark.parametrize("text, due", [
+    ("today", "2026-12-24"), ("tod", "2026-12-24"), ("Tomorrow", "2026-12-25"), ("tom", "2026-12-25"),
+    ("fri", "2026-12-25"), ("thu", "2026-12-31"), ("next monday", "2026-12-28"), ("next week", "2026-12-28"),
+    ("in 3 days", "2026-12-27"), ("in a week", "2026-12-31"),
+    ("24.12", "2026-12-24"), ("25.12.", "2026-12-25"), ("5. 1.", "2027-01-05"), ("5/1", "2027-01-05"),
+    ("1.2.2026", "2026-02-01"), ("2027-01-31", "2027-01-31"),
+    ("", None), ("soon", None), ("31.4", None), ("2026-02-30", None), ("in 999999999 days", None),
+])
+def test_parse_due(text, due):
+    assert tasks.parse_due(text, date(2026, 12, 24)) == due  # a Thursday
