@@ -1,7 +1,8 @@
-"""`jd`: a small, fast terminal view of the todo tasks: Inbox, Today and Next.
+"""`jd`: a small, fast terminal view of the todo tasks: Inbox, Today, Next and Projects.
 
 Standard library only, so it starts at once. It shows the last downloaded data first and refreshes in the
-background. Ticking and adding go straight to the server. Settings and token are shared with `just-do`
+background. Today, Next and Projects can be
+filtered by area (Work, Personal ...). Ticking and adding go straight to the server. Settings and token are shared with `just-do`
 (~/.config/just-do/); `jd login` signs in.
 """
 
@@ -25,7 +26,8 @@ from pathlib import Path
 
 from . import store
 
-VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n")]
+VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n"), ("projects", "Projects", "p")]
+DEFAULT_AREAS = [{"key": "work", "name": "Work"}, {"key": "personal", "name": "Personal"}]
 # colour pairs: set up in App.run; 0 (no colour) where the terminal has none
 ACCENT, PROJECT, LATE, CONTEXT, WAITING, DUE = 1, 2, 3, 4, 5, 6
 
@@ -34,7 +36,7 @@ def col(n: int) -> int:
     return curses.color_pair(n) if curses.has_colors() else 0
 
 
-HELP = "j/k move  x tick  a add  g i/n screen  c+letter context  r refresh  q quit"
+HELP = "j/k move  x tick  a add  Enter open  Esc back  g+letter/1-9 screen  A area  c+letter context  r refresh  q quit"
 
 
 # ---- server ---------------------------------------------------------------
@@ -76,7 +78,7 @@ def download(server: str, token: str) -> dict:
     s = call(server, token, "POST", "/api/sync", {"since": 0, "pull": True, "changes": []}, timeout=30)
     keep = set(s.get("list_ids") or [])
     data = {
-        "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name", "today_on")},
+        "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name", "today_on", "areas")},
         "lists": [l for l in s.get("lists", []) if not l.get("deleted") and l["id"] in keep],
         "items": [i for i in s.get("items", []) if not i.get("deleted") and not i.get("done")],
     }
@@ -94,6 +96,26 @@ def load_cache() -> dict | None:
         return json.loads(cache_path().read_text())
     except (OSError, ValueError):
         return None
+
+
+def area_path() -> Path:
+    return cache_path().with_name("jd.json")
+
+
+def load_area() -> str:
+    """The area picked on this machine, '' for All."""
+    try:
+        return str(json.loads(area_path().read_text()).get("area") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def save_area(key: str) -> None:
+    try:
+        area_path().parent.mkdir(parents=True, exist_ok=True)
+        area_path().write_text(json.dumps({"area": key}))
+    except OSError:
+        pass  # only the remembered choice is lost
 
 
 # ---- the views (the same rules as the app) ----------------------------------
@@ -159,7 +181,22 @@ class Model:
         """The screens, as in the app: Today only when the user turned it on."""
         return [v for v in VIEWS if v[0] != "today" or self.me.get("today_on")]
 
-    def view(self, name: str) -> list[dict]:
+    def areas(self) -> list[dict]:
+        a = self.me.get("areas")
+        return a if isinstance(a, list) else DEFAULT_AREAS
+
+    def area_of(self, i) -> str | None:
+        """A project step belongs to its project's area; anything else to its own."""
+        return (self.parent(i) or i).get("area")
+
+    def view(self, name: str, area: str = "") -> list[dict]:
+        """The items of a screen; `area` filters every screen but the Inbox ('' or a removed area is All)."""
+        out = self._view(name)
+        if name == "inbox" or not any(a["key"] == area for a in self.areas()):
+            return out
+        return [i for i in out if self.area_of(i) == area]
+
+    def _view(self, name: str) -> list[dict]:
         order = lambda i: (i.get("position") or 0, i.get("created_at") or 0)  # noqa: E731
         if name == "inbox":
             ib = self.inbox_id()
@@ -169,6 +206,8 @@ class Model:
             out = [i for i in self.items.values() if self.task_list(i) and self.state(i) != "later" and not self.hidden_by_parent(i)
                    and ((i.get("due") and i["due"][:10] <= today) or (self.state(i) == "waiting" and (i.get("state_date") or "9") <= today))]
             return sorted(out, key=lambda i: ((i.get("due") or i.get("state_date") or ""), *order(i)))
+        if name == "projects":
+            return sorted((i for i in self.items.values() if self.state(i) != "later" and not i.get("done") and self.is_project(i)), key=order)
         # next: the next actions of To do projects, then single To do tasks of the Tasks list
         todo = lambda k: self.state(k) == "normal"  # noqa: E731
         out = []
@@ -191,6 +230,8 @@ class App:
         self.loaded = cached is not None
         self.view = "next"
         self.ctx = ""
+        self.area = load_area()
+        self.project: str | None = None  # the project whose steps are open
         self.cur = 0
         self.msg = "" if cached else "Loading…"
         self.lock = threading.Lock()
@@ -221,13 +262,39 @@ class App:
         threading.Thread(target=run, daemon=True).start()
 
     def rows(self) -> list[dict]:
-        rs = self.model.view(self.view)
+        if self.project:
+            if self.project in self.model.items:
+                return [k for k in self.model.kids(self.project) if not k.get("done")]
+            self.project = None  # done or deleted elsewhere
+        rs = self.model.view(self.view, self.area)
         if self.view == "next" and self.ctx:
             rs = [i for i in rs if not i.get("context") or i["context"] == self.ctx]
         return rs
 
     def counts(self):
-        return {v: len(self.model.view(v)) for v, _, _ in self.model.views()}
+        return {v: len(self.model.view(v, self.area)) for v, _, _ in self.model.views()}
+
+    def go(self, view: str):
+        self.view, self.project, self.cur = view, None, 0
+
+    def open_project(self, pid: str):
+        self.view, self.project, self.cur = "projects", pid, 0
+
+    def back(self):
+        """From a project's steps to the list, with the cursor on that project."""
+        pid, self.project = self.project, None
+        self.cur = next((n for n, i in enumerate(self.rows()) if i["id"] == pid), 0)
+
+    def cycle_area(self):
+        keys = [a["key"] for a in self.model.areas()]
+        if not keys:
+            return
+        ring = ["", *keys]
+        now = self.area if self.area in ring else ""
+        self.area = ring[(ring.index(now) + 1) % len(ring)]
+        if not self.project:
+            self.cur = 0
+        save_area(self.area)
 
     # drawing
     def draw(self, scr):
@@ -242,6 +309,12 @@ class App:
             x += len(label)
             put(0, x, f"g{key} ", curses.A_DIM)
             x += 4
+        if self.model.areas():
+            picked = next((a["name"] for a in self.model.areas() if a["key"] == self.area), "")
+            label = f" {picked or 'All'} "
+            ax = max(x, w - len(label) - 3)
+            put(0, ax, label, curses.A_REVERSE | curses.A_BOLD | col(ACCENT) if picked else curses.A_DIM)
+            put(0, ax + len(label), "A", curses.A_DIM)
         y = 1
         ctxs = self.model.me.get("contexts") or []
         if self.view == "next" and ctxs:
@@ -257,6 +330,10 @@ class App:
                     x += 4
             y = 2
         rs = self.rows()
+        if self.project:
+            pr = self.model.items[self.project]
+            put(1, 1, pr.get("name") or pr.get("text") or "", curses.A_BOLD | col(PROJECT))
+            y = 2
         self.cur = max(0, min(self.cur, len(rs) - 1))
         top = y + 1
         room = h - top - 1
@@ -272,7 +349,17 @@ class App:
             yy = top + n
             put(yy, 1, line, curses.A_BOLD | col(ACCENT) if sel else 0)
             xx = 3
-            if p:
+            if self.view == "projects" and not self.project:
+                pn = i.get("name") or i.get("text") or ""
+                put(yy, xx, pn, curses.A_BOLD if sel else 0)
+                xx += len(pn) + 2
+                steps = [k for k in self.model.kids(i["id"]) if not k.get("done") and self.model.state(k) == "normal"]
+                put(yy, xx, str(len(steps)), curses.A_DIM)
+                xx += len(str(len(steps))) + 2
+                if steps:
+                    put(yy, xx, steps[0].get("text") or "", col(PROJECT))
+                continue
+            if p and not self.project:
                 pn = (p.get("name") or p.get("text") or "") + " › "
                 put(yy, xx, pn, col(PROJECT))
                 xx += len(pn)
@@ -284,6 +371,8 @@ class App:
                 extra.append((("late " if late else "") + i["due"][:10], col(LATE if late else DUE)))
             if self.model.state(i) == "waiting":
                 extra.append(("waiting" + (f" {i['waiting_for']}" if i.get("waiting_for") else ""), col(WAITING)))
+            if self.project and self.model.state(i) == "later":
+                extra.append(("someday", curses.A_DIM))
             if names.get(i.get("context")):
                 extra.append(("@" + names[i["context"]], col(CONTEXT)))
             for t, a in extra:
@@ -343,9 +432,13 @@ class App:
                 if k == "g":
                     if ch == "g":
                         self.cur = 0
+                    p = self.model.parent(rs[self.cur]) if rs and 0 <= self.cur < len(rs) else None
+                    if ch == "p" and p and self.model.is_project(p):
+                        self.open_project(p["id"])
+                        continue
                     for v, _, key in self.model.views():
                         if ch == key:
-                            self.view, self.cur = v, 0
+                            self.go(v)
                 elif k == "c" and self.view == "next":
                     keys = {v: kk for kk, v in context_keys(self.model.me.get("contexts") or []).items()}
                     if ch == "a":
@@ -353,9 +446,21 @@ class App:
                     elif ch in keys:
                         self.ctx, self.cur = keys[ch], 0
                 continue
-            if ch in ("q", "\x1b"):
+            listing = self.view == "projects" and not self.project  # rows are projects, not tasks
+            if self.project and ch in ("\x1b", "\x7f", "\b", curses.KEY_BACKSPACE):
+                self.back()
+            elif ch in ("q", "\x1b"):
                 return
-            if ch in ("g", "c"):
+            elif ch in ("\n", "\r", curses.KEY_ENTER):
+                if listing and rs:
+                    self.open_project(rs[self.cur]["id"])
+            elif ch == "A":
+                self.cycle_area()
+            elif isinstance(ch, str) and ch in "123456789":
+                vs = [v for v, _, _ in self.model.views()]
+                if int(ch) <= len(vs):
+                    self.go(vs[int(ch) - 1])
+            elif ch in ("g", "c"):
                 pending = ch
             elif ch in ("j", curses.KEY_DOWN):
                 self.cur = min(self.cur + 1, len(rs) - 1)
@@ -367,8 +472,8 @@ class App:
                 vs = [v for v, _, _ in self.model.views()]
                 n = vs.index(self.view) if self.view in vs else 0
                 d = -1 if ch in ("h", curses.KEY_LEFT, curses.KEY_BTAB) else 1
-                self.view, self.cur = vs[(n + d) % len(vs)], 0
-            elif ch in ("x", " ") and rs:
+                self.go(vs[(n + d) % len(vs)])
+            elif ch in ("x", " ") and rs and not listing:  # never tick a whole project from the list
                 i = rs[self.cur]
                 with self.lock:
                     if not i.get("repeat"):
@@ -376,10 +481,13 @@ class App:
                 self.write(lambda i=i: call(self.server, self.token, "PATCH", f"/api/items/{i['id']}", {"done": True}),
                            f"Done: {i.get('text')}")
             elif ch == "a":
-                text = self.prompt(scr, "Add to Inbox: ")
-                ib = self.model.inbox_id()
-                if text and ib:
-                    body = {"id": str(uuid.uuid4()), "list_id": ib, "text": text, "ts": int(time.time() * 1000)}
+                pr = self.model.items.get(self.project or "")
+                text = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ")
+                lid = pr["list_id"] if pr else self.model.inbox_id()
+                if text and lid:
+                    body = {"id": str(uuid.uuid4()), "list_id": lid, "text": text, "ts": int(time.time() * 1000)}
+                    if pr:
+                        body["parent_id"] = pr["id"]
                     with self.lock:
                         self.model.items[body["id"]] = {**body, "position": body["ts"], "created_at": body["ts"]}
                     self.write(lambda: call(self.server, self.token, "POST", "/api/items", body), f"Added: {text}")
