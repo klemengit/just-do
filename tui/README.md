@@ -23,7 +23,7 @@ The sections need an admin user and the private (tailnet) address. The server re
 
 ## `jd`: tasks
 
-`jd` shows Inbox, Next and Projects (and Today when it is on in the app) in the terminal, with the app's keys: `j`/`k`, `x` tick, `a` add to the Inbox, `e` edit the text, `d` set the due date,
+`jd` shows Inbox, Next and Projects (and Today when it is on in the app) in the terminal, with the app's keys: `j`/`k`, `x` tick, `a` add to the Inbox, `e` edit the text, `d` set the due date, `m` move the task,
 `g i`/`g t`/`g n`/`g p` screens (also `h`/`l` and `1`..`9`), `c` + letter for a context on Next (`c a` all), `r` refresh, `q` or Esc quit.
 `A` switches the area (All, Work, Personal ...) for Today, Next and Projects; the choice is kept per machine.
 On Projects, Enter opens a project's open steps (`x` tick, `a` add a step, Esc or Backspace back); `g p` on a step
@@ -31,6 +31,9 @@ opens its project.
 It uses the standard library only, so it opens at once: it shows the last download and refreshes in the background.
 `jd --bar` prints the Today count (the Inbox count when Today is off) for a Waybar custom module (`return-type: json`); jd sends signal 20 on quit.
 Sign in once with `jd login` (same address and token files as above). Other editing and lists stay in the app.
+
+`m` moves the task to an open project (as its last step), out of its project ("No project") or to another of your own
+task lists: type to filter, Up/Down (or `Ctrl+N`/`Ctrl+P`) move, Enter picks, Esc cancels.
 
 `d` takes `today`, `tomorrow`, a weekday, `next week`, `in 3 days`, `25.12`, `25.12.2027` or `2027-01-31` (English,
 as in the app); an empty line clears the date. In a prompt: arrows, Home/End, `Ctrl+U` clears, Enter saves, Esc cancels.

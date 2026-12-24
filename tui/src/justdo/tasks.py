@@ -2,7 +2,7 @@
 
 Standard library only, so it starts at once. It shows the last downloaded data first and refreshes in the
 background. Today, Next and Projects can be
-filtered by area (Work, Personal ...). Ticking, adding, editing text and due dates go straight to the server. Settings and token are shared with `just-do`
+filtered by area (Work, Personal ...). Ticking, adding, editing text and due dates and moving a task go straight to the server. Settings and token are shared with `just-do`
 (~/.config/just-do/); `jd login` signs in.
 """
 
@@ -37,7 +37,7 @@ def col(n: int) -> int:
     return curses.color_pair(n) if curses.has_colors() else 0
 
 
-HELP = "j/k move  x tick  a add  e edit  d due  Enter open  Esc back  g+letter/1-9 screen  A area  c+letter context  r refresh  q quit"
+HELP = "j/k move  x tick  a add  e edit  d due  m move  Enter open  Esc back  g+letter/1-9 screen  A area  c+letter context  r refresh  q quit"
 
 
 # ---- server ---------------------------------------------------------------
@@ -79,7 +79,7 @@ def download(server: str, token: str) -> dict:
     s = call(server, token, "POST", "/api/sync", {"since": 0, "pull": True, "changes": []}, timeout=30)
     keep = set(s.get("list_ids") or [])
     data = {
-        "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name", "today_on", "areas")},
+        "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name", "today_on", "areas")} | {"inbox_id": s.get("inbox_id")},
         "lists": [l for l in s.get("lists", []) if not l.get("deleted") and l["id"] in keep],
         "items": [i for i in s.get("items", []) if not i.get("deleted") and not i.get("done")],
     }
@@ -151,6 +151,8 @@ class Model:
         return len(l.get("members") or []) <= 1
 
     def inbox_id(self) -> str | None:
+        if self.me.get("inbox_id") in self.lists:  # as in the app; it may be shared
+            return self.me["inbox_id"]
         ls = sorted(self.lists.values(), key=lambda l: l.get("position") or 0)
         for l in ls:
             if l.get("kind") == "tasks" and l.get("name", "").lower() == "inbox" and self.own(l):
@@ -219,6 +221,31 @@ class Model:
         out += sorted((i for i in self.items.values() if i.get("list_id") == tid and todo(i) and not self.parent(i)
                        and not self.is_project(i) and i.get("kind") != "reference"), key=order)
         return out
+
+    # moving a task (the same targets and fields as the app's "Move to project" and "Move to" sheets)
+    def move_targets(self, i, area: str = "") -> list[tuple[str, str, str]]:
+        """(kind, id, name) for the move picker: open projects, "No project", the user's own task lists."""
+        out = []
+        parent = self.parent(i)
+        plain = self.task_list(i) and not self.is_project(i) and not self.kids(i["id"]) and i.get("kind") != "reference"
+        if plain:  # a project or a task with subtasks cannot become a step
+            out += [("project", p["id"], p.get("name") or p.get("text") or "") for p in self.view("projects", area)
+                    if p["id"] != i["id"] and not (parent and p["id"] == parent["id"])]
+        if parent:
+            out.append(("none", "", "No project"))
+        out += [("list", l["id"], l.get("name") or "") for l in sorted(self.lists.values(), key=lambda l: l.get("position") or 0)
+                if l.get("kind") == "tasks" and (self.own(l) or l["id"] == self.inbox_id())  # the Inbox may be shared
+                and l["id"] != i.get("list_id")]
+        return out
+
+    def move_fields(self, i, kind: str, target: str, now: int) -> dict:
+        """The fields the app sends for a move. A project's steps follow it to a list on the server."""
+        if kind == "project":  # the task becomes the last step
+            last = max([now, *(k.get("position") or 0 for k in self.kids(target))])
+            return {"parent_id": target, "list_id": self.items[target]["list_id"], "position": last + 1000}
+        if kind == "none":
+            return {"parent_id": None, "position": now}
+        return {"list_id": target, **({"parent_id": None} if i.get("parent_id") else {})}
 
 
 # ---- dates ------------------------------------------------------------------
@@ -485,6 +512,86 @@ class App:
         elif due != (old or None):
             self.patch(i["id"], {"due": due}, f"Due {due}: {i.get('text')}" if due else f"No due date: {i.get('text')}")
 
+    def pick(self, scr, title: str, targets: list[tuple]) -> tuple | None:
+        """A list over the rows, narrowed by typing; the chosen (kind, id, name), or None on Esc."""
+        curses.curs_set(1)
+        text, cur, choice = "", 0, None
+        hints = {"project": "project", "list": "list"}
+        while True:
+            found = [t for t in targets if fold(text) in fold(t[2])]
+            cur = max(0, min(cur, len(found) - 1))
+            with self.lock:
+                self.draw(scr)
+            h, w = scr.getmaxyx()
+            put = lambda y, x, s, a=0: scr.addnstr(y, x, s, max(0, w - x - 1), a) if 0 <= y < h and x < w - 1 else None  # noqa: E731
+            for y in range(1, h):
+                scr.move(y, 0)
+                scr.clrtoeol()
+            put(1, 1, title, curses.A_BOLD)
+            room = max(1, h - 4)
+            start = max(0, cur - room + 1)
+            if not found:
+                put(3, 3, "No match.", curses.A_DIM)
+            for n, (kind, _, name) in enumerate(found[start:start + room]):
+                sel = start + n == cur
+                put(3 + n, 1, "› " if sel else "  ", curses.A_BOLD | col(ACCENT))
+                put(3 + n, 3, name, curses.A_BOLD if sel else 0)
+                put(3 + n, 5 + len(name), hints.get(kind, ""), curses.A_DIM)
+            line = "Move to: " + text[-max(1, w - 12):]
+            put(h - 1, 1, line)
+            scr.move(h - 1, min(w - 1, 1 + len(line)))
+            scr.refresh()
+            try:
+                ch = scr.get_wch()
+            except curses.error:
+                continue
+            if ch == "\x1b":
+                break
+            if ch in ("\n", "\r", curses.KEY_ENTER):
+                if found:
+                    choice = found[cur]
+                    break
+            elif ch in (curses.KEY_DOWN, "\x0e"):  # Ctrl+N
+                cur += 1
+            elif ch in (curses.KEY_UP, "\x10"):  # Ctrl+P
+                cur -= 1
+            elif ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
+                text, cur = text[:-1], 0
+            elif ch == "\x15":  # Ctrl+U
+                text, cur = "", 0
+            elif isinstance(ch, str) and ch.isprintable():
+                text, cur = text + ch, 0
+        curses.curs_set(0)
+        return choice
+
+    def move(self, scr, i: dict):
+        targets = self.model.move_targets(i, self.area)
+        choice = self.pick(scr, i.get("text") or "", targets)
+        if not choice:
+            return
+        kind, target, name = choice
+        with self.lock:
+            m = self.model
+            if i["id"] not in m.items or (kind == "project" and target not in m.items):
+                self.msg = "Not moved: changed elsewhere"
+                return
+            i = m.items[i["id"]]
+            now = int(time.time() * 1000)
+            fields = m.move_fields(i, kind, target, now)
+            kids = m.kids(i["id"])
+            i.update(fields)
+            for k in kids:
+                k["list_id"] = i["list_id"]
+        # sent as a sync change, like the app: PATCH /api/items has no position
+        change = {"entity": "item", "id": i["id"], "ts": now, "fields": fields}
+
+        def send():
+            r = call(self.server, self.token, "POST", "/api/sync", {"since": 0, "pull": False, "changes": [change]})
+            if r.get("rejected"):
+                raise Failed(r["rejected"][0].get("reason") or "rejected")
+
+        self.write(send, f"Moved to {name}: {i.get('text')}")
+
     def run(self, scr):
         curses.curs_set(0)
         if curses.has_colors():
@@ -563,6 +670,8 @@ class App:
                 self.edit_text(scr, rs[self.cur], listing)
             elif ch == "d" and rs and not listing:
                 self.edit_due(scr, rs[self.cur])
+            elif ch == "m" and rs and not listing:
+                self.move(scr, rs[self.cur])
             elif ch == "a":
                 pr = self.model.items.get(self.project or "")
                 text = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ")

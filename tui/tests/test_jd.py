@@ -66,3 +66,28 @@ def test_projects_and_counts():
 ])
 def test_parse_due(text, due):
     assert tasks.parse_due(text, date(2026, 12, 24)) == due  # a Thursday
+
+
+def test_move_targets():
+    m = model()
+    m.lists["shop"] = {"id": "shop", "kind": "shopping", "name": "Shop"}
+    m.lists["team"] = {"id": "team", "kind": "tasks", "name": "Team", "members": [1, 2]}
+    names = lambda i, area="": [(k, t) for k, t, _ in m.move_targets(m.items[i], area)]
+    # a single task: open projects (not the parked one), then the other own task lists
+    assert names("loose") == [("project", "paper"), ("project", "home"), ("list", "in")]
+    assert names("loose", "personal") == [("project", "home"), ("list", "in")]
+    # a step: not its own project, and "No project"
+    assert names("draft") == [("project", "home"), ("none", ""), ("list", "in")]
+    # a project cannot go into a project
+    assert names("paper") == [("list", "in")]
+    m.lists["in"]["members"], m.me["inbox_id"] = [1, 2], "in"  # a shared Inbox is still offered
+    assert ("list", "in") in names("loose")
+
+
+def test_move_fields():
+    m = model()
+    assert m.move_fields(m.items["loose"], "project", "paper", 100) == {"parent_id": "paper", "list_id": "t", "position": 1100}
+    assert m.move_fields(m.items["mail"], "project", "home", 1) == {"parent_id": "home", "list_id": "t", "position": 1005}
+    assert m.move_fields(m.items["draft"], "none", "", 100) == {"parent_id": None, "position": 100}
+    assert m.move_fields(m.items["draft"], "list", "in", 100) == {"list_id": "in", "parent_id": None}
+    assert m.move_fields(m.items["loose"], "list", "in", 100) == {"list_id": "in"}
