@@ -3,7 +3,7 @@
 import { tx, req, clearAllApps, kvSet, kvGet } from './db.js';
 import { syncNow, AuthError, apiUrl } from './sync.js';
 import { parseQuickAdd, matchStore, extractTags, normalizeTags, splitStores, joinStores, splitLinks } from './parse.js';
-import { suggest, wordAtCaret } from './suggest.js';
+import { fold, suggest, wordAtCaret } from './suggest.js';
 import { parseDate } from './dates.js';
 import { newVersion } from './newver.js';
 import { nextOccurrence, firstOccurrence, findRepeat, parseRule, formatRule, describe as describeRepeat, WEEKDAYS } from './repeat.js';
@@ -1072,9 +1072,12 @@ function itemRow(i, l, group = '', showList = false, o = {}) {
   if (i.notes) meta.push(h('span', { class: 'note' }, linkNodes(i.notes.split('\n')[0])));
   const parent = o.crumb && parentOf(i);
   const tickLabel = o.next ? `Complete next step "${o.next.text}"` : i.done ? `Mark "${i.text}" not done` : `Mark "${i.text}" done`;
+  const project = parent && proj.isProject(parent) ? parent : null;  // a plain task with subtasks (shared list) is no project: its name stays text
   const text = o.next
     ? [linkNodes(i.text), h('span', { class: 'arrow', text: ' → ' }), h('span', { class: 'nextstep' }, linkNodes(o.next.text))]
-    : parent ? [h('span', { class: 'crumb', text: `${parent.name || parent.text} › ` }), linkNodes(i.text)] : linkNodes(i.text);
+    : parent ? [h('span', { class: 'crumb' }, project
+      ? h('span', { class: 'crumb-p', 'data-act': 'go-project', 'data-pid': project.id, role: 'link', title: 'Open the project (g p)', text: proj.name(project) })
+      : parent.name || parent.text, ' › '), linkNodes(i.text)] : linkNodes(i.text);
   const expanded = !!kids && EXPANDED.has(i.id);
   return h('li', { class: `row${o.sub ? ' subrow' : ''}${kids ? ' proj' : ''}${o.sub && i.done ? ' is-done' : ''}${S.pending.has(i.id) ? ' pending' : ''}${S.sel?.has(i.id) ? ' selected' : ''}`, 'data-id': i.id, 'data-k': group && splitStores(i.store).length > 1 ? `${i.id}|${group}` : i.id,
     ...(quickSwipe(i, l) ? { 'data-quick': '1' } : {}), ...(o.next ? { 'data-next': o.next.id } : {}), ...(o.sub ? { 'data-parent': i.parent_id } : {}) },
@@ -1166,21 +1169,43 @@ function expandKey(id, want) {
   return true;
 }
 
-/** Next only: All and one chip per place; a picked place also shows the tasks that fit anywhere. Hidden without contexts. */
-function contextBar() {
+/** A keyboard key shown on a button; the CSS shows it on laptops only. */
+const keyHint = (text) => h('kbd', { class: 'kh', 'aria-hidden': 'true', text });
+
+/** The letter after `c` for each context: the first letter of its name not taken yet (`a` is All). */
+function contextKeys() {
+  const used = new Set(['a']);
+  return new Map(contextList().map((c) => {
+    const letter = [...fold(c.name)].find((ch) => /[a-z0-9]/.test(ch) && !used.has(ch));
+    if (letter) used.add(letter);
+    return [c.key, letter];
+  }));
+}
+
+/** The items of one tab of Next, with the area switch applied, before the context filter. */
+const tabItems = (id) => scoped({ [NEXT_ID]: () => proj.nextItems(), [WAITING_ID]: waitingItems, [SOMEDAY_ID]: somedayItems }[id]());
+
+/** Tabs of Next: All and one chip per place; a picked place also shows the tasks that fit anywhere. Hidden without contexts. */
+function contextBar(tab) {
   const cur = scopeContext();
+  const its = tabItems(tab);
+  const keys = contextKeys();
   return h('div', { class: 'area-sw ctx-sw', role: 'group', 'aria-label': 'Context', 'data-k': 'ctxbar' },
-    [['', 'All'], ...contextList().map((c) => [c.key, c.name])].map(([k, n]) => h('button', { type: 'button', class: 'asw-b', 'data-ctx': k,
-      'aria-pressed': String(cur === k), title: k ? `Show ${n} and tasks that fit anywhere` : 'Show every place', text: n, onclick: () => setPref('context', k) })));
+    [['', 'All'], ...contextList().map((c) => [c.key, c.name])].map(([k, n]) => {
+      const letter = k ? keys.get(k) : 'a';
+      return h('button', { type: 'button', class: 'asw-b', 'data-ctx': k, 'aria-pressed': String(cur === k),
+        title: k ? `Show ${n} and tasks that fit anywhere` : 'Show every place', onclick: () => setPref('context', k) },
+      h('span', { class: 'ctx-n', text: n }), h('b', { class: 'count', text: String(k ? its.filter((i) => !i.context || i.context === k).length : its.length) }),
+      letter && keyHint(`c ${letter}`));
+    }));
 }
 
 /** The three tabs at the top of Next: the same tasks and project steps, grouped by state. */
 function nextTabs(cur) {
-  const count = (id) => scoped({ [NEXT_ID]: proj.nextItems(), [WAITING_ID]: waitingItems(), [SOMEDAY_ID]: somedayItems() }[id]).length;
   return h('div', { class: 'ntabs', role: 'tablist', 'aria-label': 'Next, Waiting, Someday', 'data-k': 'ntabs' }, NEXT_TABS.map(([id, name]) =>
     h('button', { type: 'button', class: 'ntab', role: 'tab', 'data-ntab': id, 'aria-selected': String(id === cur),
       onclick: () => { if (id !== currentList()?.id) switchList(id); } },
-    h('span', { text: name }), h('b', { class: 'count', text: String(count(id)) }))));
+    h('span', { text: name }), h('b', { class: 'count', text: String(tabItems(id).length) }), keyHint(`g ${name[0].toLowerCase()}`))));
 }
 
 const viewOpts = (i) => ({ next: KIDS.has(i.id) ? nextStep(i) : null, crumb: !!i.parent_id });
@@ -1206,15 +1231,15 @@ function buildItems(l) {
     return frag;
   }
   if (isNextTab(l.id)) frag.append(nextTabs(l.id));
-  if (l.id === NEXT_ID && hasContexts()) frag.append(contextBar());
+  if (isNextTab(l.id) && hasContexts()) frag.append(contextBar(l.id));
   if (l.id === WAITING_ID) {
-    const its = scoped(waitingItems());
+    const its = inContext(tabItems(WAITING_ID));
     if (!its.length) frag.append(h('div', { class: 'empty' }, icon('sun'), h('h2', { text: 'Nothing waiting' }), h('p', { text: 'Tasks you wait on someone for show here, with the follow-up date.' })));
     else frag.append(h('section', { class: 'group', 'data-group': 'waiting' }, h('ul', { class: 'card' }, its.map((i) => itemRow(i, S.lists.get(i.list_id), '', true, viewOpts(i))))));
     return frag;
   }
   if (l.id === SOMEDAY_ID) {
-    const its = scoped(somedayItems());
+    const its = inContext(tabItems(SOMEDAY_ID));
     if (!its.length) frag.append(h('div', { class: 'empty' }, icon('sun'), h('h2', { text: 'Nothing in Someday' }), h('p', { text: 'Tasks and projects you park for later show here.' })));
     else frag.append(h('section', { class: 'group', 'data-group': 'someday' }, h('ul', { class: 'card' }, its.map((i) => itemRow(i, S.lists.get(i.list_id), '', true, viewOpts(i))))));
     return frag;
@@ -4119,7 +4144,8 @@ new IntersectionObserver(([e]) => {
   { root: $('#scroll'), rootMargin: '-24px 0px 0px 0px', threshold: 0 }).observe($('#top'));
 
 const openTrash = initTrash({ h, fill, S, openSub, back: closeSub, commit, toast });
-const openSearch = initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchList });
+const openSearch = initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchList,
+  projectOf: (i) => projectOf(i), goProject: (pid, id) => goProject(pid, id) });
 const proj = initProjects({ h, icon, S, kids: () => KIDS, taskItem, parentOf, stateOf, byPosition, itemRow, commit, toast, clip, plural,
   focusChanges, toggleFocus, setNormal, setLater, waitingSheet, openSheet, colorOf, scoped, inContext, areaList, areaName,
   startRowDrag, uuid, nextTs, scopeArea, isOwnList, dueFirst, ensureTasks: () => clarify.ensureTasks(), openProject: (id) => switchList(PROJECT_PREFIX + id, 1) });
@@ -4137,10 +4163,31 @@ const review = initReview({ $, h, fill, S, icon, commit, toast, api, kvSet, open
   stateOf, taskItem, parentOf, kidsMap, visibleLists, dayYmd, dueInfo, colorOf, areaName, focusItems, focusChanges, stateFields, advanceFields, nextTs,
   waitingItems, inboxId: () => inbox()?.id, inboxCount: () => clarify.inboxItems().length, openClarify: () => clarify.open(),
   openProject: (id) => switchList(PROJECT_PREFIX + id, 1), freshKids: () => { KIDS = kidsMap(); } });
-initKeys({ $, h, fill, S, openReview: () => { if (S.review?.review_enabled !== false && !simple()) review.open(); }, openSearch, openMenu, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet,
+/** The project an item belongs to (its parent), or the item itself when it is a project; null otherwise. */
+function projectOf(i) {
+  const p = i && parentOf(i);
+  return p && proj.isProject(p) ? p : i && proj.isProject(i) ? i : null;
+}
+/** Open a project with the keyboard cursor on one of its steps. */
+function goProject(pid, taskId) {
+  const p = S.items.get(pid);
+  if (!p) return;
+  if (scopeArea() && areaOf(p) !== scopeArea()) setPref('area', '');  // the area switch would hide the project: show All
+  const id = PROJECT_PREFIX + pid;
+  if (currentList()?.id !== id) switchList(id, 1);
+  if (taskId !== pid) keys.setCursor(taskId);
+}
+/** Key g p: the project of the cursor row. */
+function goProjectOf(id) {
+  const p = projectOf(S.items.get(id));
+  if (p) goProject(p.id, id); else toast('Not in a project');
+}
+const keys = initKeys({ $, h, fill, S, openReview: () => { if (S.review?.review_enabled !== false && !simple()) review.open(); }, openSearch, openMenu, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet,
   moveItem: (id) => { const i = S.items.get(id); if (i) moveSheet([i]); },
   selStore, projectItem: (id) => { const i = S.items.get(id); if (i) projectSheet([i]); },
-  taskMenu: (id, x, y, opts) => openTaskMenu(id, x, y, opts), stateKey, expandKey, addSubKey: startAddSub });
+  taskMenu: (id, x, y, opts) => openTaskMenu(id, x, y, opts), stateKey, expandKey, addSubKey: startAddSub,
+  goProjectOf, nextOn: () => showNext(), contextKeys: () => (hasContexts() && isNextTab(currentList()?.id) ? contextKeys() : null),
+  pickContext: (k) => { if (k !== scopeContext()) setPref('context', k); } });
 $('#settings-btn').addEventListener('click', openMenu);
 $('#dock-menu').addEventListener('click', openMenu);
 
@@ -4166,6 +4213,7 @@ $('#items').addEventListener('click', (e) => {
   else if (act === 'clear-done') clearDone();
   else if (act === 'reset-list') resetList();
   else if (act === 'clarify') clarify.open();
+  else if (act === 'go-project') goProject(b.dataset.pid, row.dataset.id);
   else if (act === 'open-project') switchList(PROJECT_PREFIX + b.dataset.pid, 1);
   else if (act === 'back-projects') switchList(PROJECTS_ID, -1);
   else if (act === 'back-review') review.open();

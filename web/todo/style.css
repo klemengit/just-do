@@ -1189,6 +1189,14 @@ p.stuckmsg { margin: 4px 4px 10px; }
 
 /* Contexts: the places row on Next, and the place label on a row */
 .ctx-sw { margin: -4px 0 12px; }
+.ctx-sw .asw-b { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+.ctx-sw .count { font-size: 12px; font-weight: 700; opacity: .75; }
+/* Keys on buttons (g n, c h): laptops only. */
+.kh { display: none; font: 600 11px var(--font); color: var(--muted); white-space: nowrap; }
+@media (hover: hover) and (pointer: fine) { .kh { display: inline; } }
+/* A project name that opens its project: the padding widens the tap area without moving the text. */
+.crumb-p { cursor: pointer; padding: 6px 0; text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }
+.crumb-p:hover { color: var(--tint); }
 .row .tag.ctx-tag { font-size: 11px; padding: 1px 7px; }
 
 /* Selection bar: one store for all selected shopping items */

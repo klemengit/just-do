@@ -28,6 +28,14 @@ Next (and Today, if you switched it on), check it in the weekly review.
 
 States are shared with list members.
 
+## Keys to move around
+
+- `g n`, `g w`, `g s`: Next, Waiting, Someday, from any screen (not while Next is off).
+- `c` then a letter, on Next, Waiting or Someday: pick a context. `c a` is All; each context takes the first free
+  letter of its name (accents ignored). The keys show on the buttons on a laptop. `g g` is still the first item.
+- A row that names its project: click the name, or press `g p` on the row, to open the project with that task as
+  the cursor. If the area switch would hide the project, it goes to All.
+
 ## Style
 
 The user setting `style` is `gtd` (default) or `simple`, in Settings, Lists.
@@ -117,8 +125,9 @@ them. With none, only the editor chip shows; in Simple style nothing does.
   in the right-click menu (Context, key `c`). The editor chip always shows; "New place…" there adds a place.
 - On a laptop, an open row of choices in the editor (any chip) takes the number on a choice (0 = none), or
   `j` / `k` and Enter. Settings > Areas and Contexts save every change at once.
-- Next (the Next tab only) has a row of chips: All, then one per place. A picked place shows its tasks plus the
-  tasks with no context (they fit anywhere). The choice is kept per device and combines with the area switch.
+- The three tabs of Next have a row of chips: All, then one per place, each with the number of items the tab shows
+  for it. A picked place shows its tasks plus the tasks with no context (they fit anywhere). The choice is kept per
+  device, applies to all three tabs and combines with the area switch.
 - Rows show a small place label, except on Next with a place picked. Today and Projects show the label, no filter.
 - Removing a context leaves the key on its tasks; they show under All only.
 

@@ -48,7 +48,7 @@ function pieces(text, words) {
   return out;
 }
 
-export function initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchList }) {
+export function initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchList, projectOf, goProject }) {
   let results = [];
   let sel = 0;
   let withDone = false;
@@ -74,12 +74,19 @@ export function initSearch({ $, h, fill, S, icon, openSheet, openEdit, switchLis
         h('span', { class: `sr-t${i.done ? ' done' : ''}` }, pieces(i.text, words).map(([t, m]) => m ? h('mark', { text: t }) : t)),
         h('span', { class: 'sr-m' },
           h('span', { text: l.id === S.tasksId ? 'Single task' : l.name }),
-          i.parent_id && S.items.get(i.parent_id) && h('span', { text: `in ${S.items.get(i.parent_id).text}` }),
+          i.parent_id && S.items.get(i.parent_id) && inParent(i),
           i.due && h('span', { text: i.due.slice(0, 10) }),
           i.store && h('span', { text: i.store })))));
         hint.textContent = !words.length ? 'Type to search all lists.' : results.length ? '' : 'No matches.';
         if (results.length >= MAX) hint.textContent = `Showing the first ${MAX}.`;
         list.querySelector('[aria-selected=true]')?.scrollIntoView({ block: 'nearest' });
+      };
+      /** "in <parent>"; a project's name opens the project with this step as the cursor. */
+      const inParent = (i) => {
+        const p = S.items.get(i.parent_id);
+        if (projectOf(i)?.id !== p.id) return h('span', { text: `in ${p.text}` });
+        return h('span', null, 'in ', h('span', { class: 'crumb-p', role: 'link', title: 'Open the project', text: p.name || p.text,
+          onclick: (e) => { e.stopPropagation(); $('#dlg-search').close(); goProject(p.id, i.id); } }));
       };
       const move = (d) => { if (!results.length) return; sel = (sel + d + results.length) % results.length; paint(); };
       const choose = (k) => {

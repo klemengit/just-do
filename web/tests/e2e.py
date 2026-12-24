@@ -2040,10 +2040,11 @@ def main():
                 text = f"Visit friday club {tag}"
                 fill_add(page, text)
                 expect(page.locator("#add-hl-in mark")).to_have_text("friday")
-                expect(page.locator("#chips [data-task=due]")).to_be_visible()
-                page.click("#chips [data-task=due]")
+                date_chip = page.locator("#chips [data-task=due], #chips [data-task=today][aria-pressed=true], #chips [data-task=tomorrow][aria-pressed=true]")
+                expect(date_chip).to_have_count(1)  # "friday" is Tomorrow on a Thursday, Today on a Friday
+                date_chip.click()
                 expect(page.locator("#add-hl-in mark")).to_have_count(0)
-                expect(page.locator("#chips [data-task=due]")).to_have_count(0)
+                expect(date_chip).to_have_count(0)
                 page.press("#add-input", "End")
                 page.type("#add-input", "!")  # text elsewhere changes: still dropped
                 expect(page.locator("#add-hl-in mark")).to_have_count(0)
@@ -4980,7 +4981,7 @@ def main():
                     api.c.patch("/api/me", json={"contexts": CX, "areas": None}).raise_for_status()
                     gtd_reload()
                     gtd_open("Next actions")
-                    expect(page.locator("#items .ctx-sw .asw-b")).to_have_text(["All", "Office", "Rateče", "Home"])
+                    expect(page.locator("#items .ctx-sw .ctx-n")).to_have_text(["All", "Office", "Rateče", "Home"])
                     for x in ("office", "office-p", "home", "any", "step"):
                         expect(cx_rows(f"cx-{x} {tag}")).to_have_count(1)
                     expect(row(page, f"cx-office {tag}").locator(".ctx-tag")).to_have_text("Office")
@@ -5004,9 +5005,9 @@ def main():
                     expect(cx_rows(f"cx-any {tag}")).to_have_count(0)
                     page.click("#side-areas [data-scope='']")
                     cx_pick("")
-                    # Waiting and Someday have no chips
+                    # Waiting and Someday have the same chips
                     page.locator(".ntab[data-ntab=waiting]").click()
-                    expect(page.locator("#items .ctx-sw")).to_have_count(0)
+                    expect(page.locator("#items .ctx-sw .ctx-n")).to_have_count(4)
                     gtd_open("Next actions")
                 finally:
                     page.set_viewport_size({"width": 390, "height": 844})
@@ -5580,6 +5581,192 @@ def main():
                     page.set_viewport_size({"width": 390, "height": 844})
 
             check("contexts: phone layout; hidden in Simple style", cx_hidden_and_phone)
+
+            # ----- Keys g / c, counts on the context chips, from a task to its project -----
+            def keys_goto():
+                CXK = [{"key": "office", "name": "Office"}, {"key": "ratece", "name": "Rateče"}, {"key": "home", "name": "Home"},
+                       {"key": "hisa", "name": "Hiša"}, {"key": "atelje", "name": "Atelje"}]  # Hiša clashes with Home, Atelje starts with a
+                t = api.c.post("/api/me/tasks").json()["id"]
+                made = []
+
+                def mk(label, parent=None, **extra):
+                    made.append(sub_add(f"{label} {tag}", parent, list_id=t, **extra))
+                    return made[-1]
+
+                def on(tab):
+                    expect(page.locator(f".ntab[data-ntab={tab}]")).to_have_attribute("aria-selected", "true")
+
+                def chip(k):
+                    return page.locator(f"#items .ctx-sw [data-ctx='{k}']")
+
+                def keys(*ks):
+                    for k in ks:
+                        page.keyboard.press(k)
+
+                def cursor():
+                    return page.locator("#items .row.kcur")
+
+                def in_project(name, step):
+                    expect(page.locator("#list-name")).to_have_text(f"{name} {tag}")
+                    expect(page.locator("#items [data-group=steps]")).to_be_visible()
+                    expect(cursor()).to_have_attribute("data-id", step)
+                    expect(cursor()).to_be_in_viewport()
+                    expect(page.locator("dialog[open]")).to_have_count(0)
+
+                def check_counts():
+                    for tab in ("next", "waiting", "someday"):
+                        keys("g", tab[0])
+                        on(tab)
+                        total = page.locator(f".ntab[data-ntab={tab}] .count").inner_text()
+                        expect(chip("").locator(".count")).to_have_text(total)
+                        for k in ("", *(c["key"] for c in CXK)):
+                            n = int(chip(k).locator(".count").inner_text())
+                            chip(k).click()
+                            expect(chip(k)).to_have_attribute("aria-pressed", "true")
+                            expect(page.locator("#items .row[data-id]")).to_have_count(n)
+                        chip("").click()
+
+                page.set_viewport_size({"width": 1440, "height": 900})
+                try:
+                    api.c.patch("/api/me", json={"contexts": CXK, "areas": None}).raise_for_status()
+                    proj = mk("kg-proj", kind="project", name=f"kg-proj {tag}", area="work")
+                    step = mk("kg-step", proj, context="ratece")
+                    wstep = mk("kg-wstep", proj, state="waiting", context="home")
+                    park = mk("kg-park", kind="project", name=f"kg-park {tag}", state="later", area="work")
+                    single = mk("kg-single", context="office", area="personal")
+                    mk("kg-any", area="work")
+                    mk("kg-hisa", context="hisa")
+                    mk("kg-wait", state="waiting", context="atelje")
+                    mk("kg-some", state="later", context="office")
+                    gtd_reload()
+                    gtd_open("Inbox")
+                    keys("g", "n")
+                    expect(page.locator("#list-name")).to_have_text("Next")
+                    on("next")
+                    keys("g", "w")
+                    on("waiting")
+                    keys("g", "s")
+                    on("someday")
+                    keys("g", "n")
+                    on("next")
+                    expect(page.locator(".ntab kbd")).to_have_text(["g n", "g w", "g s"])
+                    expect(page.locator(".ntab kbd").first).to_be_visible()
+                    expect(page.locator(".ctx-sw kbd")).to_have_text(["c a", "c o", "c r", "c h", "c i", "c t"])
+                    expect(chip("ratece").locator("kbd")).to_be_visible()
+
+                    # gg is still the first item; an unknown second key and Escape do nothing but end the prefix
+                    keys("j", "j", "j")
+                    first = page.locator("#items .row[data-id]").first
+                    expect(first).not_to_have_class(re.compile(r"\bkcur\b"))
+                    keys("g", "g")
+                    expect(first).to_have_class(re.compile(r"\bkcur\b"))
+                    keys("g", "j")
+                    expect(first).to_have_class(re.compile(r"\bkcur\b"))
+                    keys("g", "Escape", "j")
+                    expect(first).not_to_have_class(re.compile(r"\bkcur\b"))
+                    keys("g")
+                    page.wait_for_timeout(1700)  # timed out: the next key is on its own
+                    keys("k")
+                    expect(first).to_have_class(re.compile(r"\bkcur\b"))
+
+                    for k, ctx_key in (("r", "ratece"), ("h", "home"), ("i", "hisa"), ("t", "atelje"), ("o", "office"), ("a", "")):
+                        keys("c", k)
+                        expect(chip(ctx_key)).to_have_attribute("aria-pressed", "true")
+                        expect(page.locator("dialog[open]")).to_have_count(0)  # the second key did not add, edit or delete
+
+                    check_counts()
+                    page.click("#side-areas [data-scope='personal']")
+                    check_counts()
+                    page.click("#side-areas [data-scope='']")
+
+                    # counts follow the items
+                    keys("g", "n")
+                    before = int(chip("office").locator(".count").inner_text())
+                    mk("kg-office2", context="office")
+                    page.evaluate("window.dispatchEvent(new Event('online'))")
+                    expect(chip("office").locator(".count")).to_have_text(str(before + 1), timeout=15000)
+
+                    # a click on the project name opens the project with the task as the cursor
+                    name = row(page, f"kg-step {tag}").locator(".crumb-p")
+                    expect(name).to_have_text(f"kg-proj {tag}")
+                    name.click()
+                    in_project("kg-proj", step)
+                    expect(cursor()).to_be_focused()
+
+                    # g p from a row of another tab; on a row without a project only a note
+                    keys("g", "w")
+                    row(page, f"kg-wstep {tag}").focus()
+                    keys("g", "p")
+                    in_project("kg-proj", wstep)
+                    keys("g", "n")
+                    row(page, f"kg-single {tag}").focus()
+                    keys("g", "p")
+                    expect(page.locator("#toast")).to_contain_text("Not in a project")
+                    on("next")
+                    keys("g", "s")
+                    row(page, f"kg-park {tag}").focus()
+                    keys("g", "p")
+                    expect(page.locator("#list-name")).to_have_text(f"kg-park {tag}")
+
+                    # search: the project name in a result, also when the area switch would hide the project
+                    keys("g", "n")
+                    page.click("#side-areas [data-scope='personal']")
+                    keys("/")
+                    page.fill("#dlg-search .sr-in", f"kg-step {tag}")
+                    page.locator("#dlg-search .crumb-p").click()
+                    in_project("kg-proj", step)
+                    expect(page.locator("#side-areas [data-scope='']")).to_have_attribute("aria-pressed", "true")
+
+                    # help, and Next switched off
+                    keys("?")
+                    for x in ("g n / g w / g s", "g p", "c then a letter"):
+                        expect(page.locator("#dlg-keys")).to_contain_text(x)
+                    keys("Escape")
+                    page.evaluate("localStorage.setItem('todo-prefs', JSON.stringify({next: false}))")
+                    gtd_reload()
+                    gtd_open("Inbox")
+                    keys("g", "n", "g", "w", "g", "s")
+                    expect(page.locator("#list-name")).to_have_text("Inbox")
+                    page.evaluate("localStorage.removeItem('todo-prefs')")
+
+                    # phone: no key labels; a tap on the name opens the project, a long press selects
+                    pctx = fast(p.chromium.launch(headless=not a.headed).new_context(
+                        viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True))
+                    try:
+                        ph = pctx.new_page()
+                        login(ph, base, a.user, a.password)
+                        ph.locator("#tabs [data-tab=next]").click()
+                        expect(ph.locator("#items .ctx-sw .count")).to_have_count(6)
+                        expect(ph.locator("#items kbd.kh")).to_have_count(9)
+                        for k in ph.locator("#items kbd.kh").all():
+                            expect(k).to_be_hidden()
+                        name = row(ph, f"kg-step {tag}").locator(".crumb-p")
+                        name.scroll_into_view_if_needed()
+                        box = name.bounding_box()
+                        ph.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+                        ph.mouse.down()
+                        ph.wait_for_timeout(700)
+                        ph.mouse.up()
+                        expect(ph.locator("#selbar")).to_be_visible()
+                        expect(ph.locator("#list-name")).to_have_text("Next")
+                        ph.locator("#selbar [data-sel=cancel]").click()
+                        expect(ph.locator("#selbar")).to_be_hidden()
+                        ph.wait_for_timeout(300)
+                        row(ph, f"kg-step {tag}").locator(".crumb-p").tap()
+                        expect(ph.locator("#list-name")).to_have_text(f"kg-proj {tag}")
+                        expect(ph.locator("#items .row.kcur")).to_have_attribute("data-id", step)
+                        expect(ph.locator("dialog[open]")).to_have_count(0)
+                    finally:
+                        pctx.browser.close()
+                finally:
+                    page.evaluate("localStorage.removeItem('todo-prefs')")
+                    api.c.patch("/api/me", json={"contexts": None}).raise_for_status()
+                    for iid in reversed(made):
+                        api.c.delete(f"/api/items/{iid}")
+                    gtd_reload()
+                    page.set_viewport_size({"width": 390, "height": 844})
+
+            check("keys: g n/w/s, c contexts, chip counts, project name and g p", keys_goto)
 
             # ----- Bulk store in the selection bar -----
             def bulk_store():

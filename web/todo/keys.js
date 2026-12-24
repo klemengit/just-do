@@ -4,6 +4,9 @@
 const HELP = [
   ['j / k', 'Cursor down / up'],
   ['gg / G', 'First / last item'],
+  ['g n / g w / g s', 'Open Next / Waiting / Someday'],
+  ['g p', 'Open the project of the item (also click the project name)'],
+  ['c then a letter', 'Next, Waiting, Someday: pick a context (c a: All; the letters show on the chips)'],
   ['x or Space', 'Tick or untick (repeating tasks advance)'],
   ['e or Enter', 'Edit the item'],
   ['d', 'Edit the item, with the date choices open'],
@@ -48,7 +51,7 @@ const HELP_ITEM = [
   ['Esc', 'Leave a field, then close the sheet'],
 ];
 
-export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet, openMenu, openSearch, moveItem, selStore, projectItem, taskMenu, stateKey, expandKey, addSubKey }) {
+export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, deleteItem, openEdit, switchList, navLists, currentList, openSheet, openMenu, openSearch, moveItem, selStore, projectItem, taskMenu, stateKey, expandKey, addSubKey, goProjectOf, nextOn, contextKeys, pickContext }) {
   let curId = null;
   let curIdx = 0;
   let pending = '';
@@ -117,6 +120,31 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
   // Tab into the list lands on the cursor row only.
   paint(false);
 
+  /** Put the cursor on a row of the list just opened and scroll to it; on a laptop it also gets the focus. */
+  function setCursor(id) {
+    curId = id;
+    lastList = S.current;  // the new list's observer must not drop this cursor
+    const r = paint(false);
+    if (!r || r.dataset.id !== id) return;
+    r.scrollIntoView({ block: 'center' });
+    if (matchMedia('(hover: hover) and (pointer: fine)').matches) { kb = true; r.focus({ preventScroll: true }); }
+  }
+
+  /** The second key of `g ...` or `c ...`; anything else is swallowed. */
+  function second(prefix, k) {
+    if (prefix === 'c') {
+      const m = contextKeys();
+      if (!m) return;
+      const hit = k === 'a' ? '' : [...m].find(([, letter]) => letter === k)?.[0];
+      if (hit !== undefined) pickContext(hit);
+    } else if (k === 'g') go(0);
+    else if (k === 'p') { const r = cursorRow(); if (r) goProjectOf(r.dataset.id); }
+    else if (nextOn() && (k === 'n' || k === 'w' || k === 's')) {
+      const id = { n: 'next', w: 'waiting', s: 'someday' }[k];
+      if (currentList()?.id !== id) switchList(id);
+    }
+  }
+
   function help() {
     let d = $('#dlg-keys');
     if (!d) {
@@ -125,7 +153,8 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
       document.body.append(d);
     }
     openSheet('#dlg-keys', (b) => fill(b, h('h2', { text: 'Keyboard shortcuts' }),
-      h('dl', { class: 'keys-list' }, HELP.filter(([k]) => (k !== 'f' || (S.focusOn && S.style !== 'simple')) && !(S.style === 'simple' && ['w', 'Shift+L', 'Shift+R'].includes(k))).flatMap(([k, t]) => [h('dt', null, h('kbd', { text: k })), h('dd', { text: t })])),
+      h('dl', { class: 'keys-list' }, HELP.filter(([k]) => (k !== 'f' || (S.focusOn && S.style !== 'simple')) && !(S.style === 'simple' && ['w', 'Shift+L', 'Shift+R'].includes(k))
+        && (nextOn() || !['g n / g w / g s', 'c then a letter'].includes(k))).flatMap(([k, t]) => [h('dt', null, h('kbd', { text: k })), h('dd', { text: t })])),
       h('h3', { text: 'In an open item' }),
       h('dl', { class: 'keys-list' }, HELP_ITEM.flatMap(([k, t]) => [h('dt', null, h('kbd', { text: k })), h('dd', { text: t })]))));
   }
@@ -143,10 +172,15 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
     if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
     kb = true;
     const a = document.activeElement;
+    if (pending && ['Shift', 'CapsLock'].includes(e.key)) return;
+    const two = pending;
+    pending = '';
+    clearTimeout(timer);
     if (a && a.matches('input, textarea, select, [contenteditable]')) {
       if (e.key === 'Escape' && a.id === 'add-input' && !a.closest('dialog')) { a.blur(); e.preventDefault(); }
       return;
     }
+    if (two && !document.querySelector('dialog[open]')) { e.preventDefault(); second(two, e.key); return; }
     if (e.key === 'u') { // presses Undo in the visible toast
       const t = $('#toast');
       const b = t && !t.hidden && t.querySelector('button');
@@ -157,14 +191,10 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
     const k = e.key;
     const fr = a?.closest?.('#items .row[data-id]');
     if (fr && fr.dataset.id !== curId) { curId = fr.dataset.id; paint(false); }
-    const two = pending;
-    pending = '';
-    clearTimeout(timer);
     let used = true;
-    if (two === 'g' && k === 'g') go(0);
-    else if (k === 'g') {
+    if (k === 'g' || (k === 'c' && contextKeys())) {
       pending = k;
-      timer = setTimeout(() => { pending = ''; }, 800);
+      timer = setTimeout(() => { pending = ''; }, 1500);
     } else if (k === 'j' || k === 'ArrowDown') go(curId == null ? 0 : curIdx + 1);
     else if (k === 'k' || k === 'ArrowUp') go(curId == null ? 0 : curIdx - 1);
     else if (k === 'G') go(Infinity);
@@ -205,4 +235,5 @@ export function initKeys({ $, h, fill, S, openReview, openAdd, toggleDone, delet
   new MutationObserver(() => {
     if (S.current !== lastList) { lastList = S.current; curId = null; curIdx = 0; paint(false); }
   }).observe($('#items'), { childList: true });
+  return { setCursor };
 }
