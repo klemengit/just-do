@@ -98,6 +98,13 @@ def check(model: tasks.Model, state: dict, now: float, starting: bool, notify) -
     return upcoming
 
 
+def cache_mtime() -> float:
+    try:
+        return tasks.cache_path().stat().st_mtime
+    except OSError:
+        return 0.0
+
+
 def open_jd() -> None:
     cmd = ["jos-popup", "jd"] if shutil.which("jos-popup") else ["foot", "-e", "jd"]
     if shutil.which("systemd-run"):  # in its own scope, so that a restart of this service leaves the window open
@@ -154,12 +161,16 @@ def main(server: str, args: list[str]) -> None:
             send(summary, text, wait=not once)  # waiting for a click would keep --once running
     state = load_state()
     data, starting, next_download = tasks.load_cache(), True, 0.0
+    seen = cache_mtime()
     while True:
         fresh = None
         if time.time() >= next_download:
             fresh = fetch(server)
             data = fresh or data
             next_download = time.time() + EVERY
+            seen = cache_mtime()
+        elif (m := cache_mtime()) != seen:  # jd saved a newer download (it does after every change)
+            seen, data = m, tasks.load_cache() or data
         now = time.time()
         before = dict(state)
         upcoming = check(tasks.Model(data or {}), state, now, starting, notify)
