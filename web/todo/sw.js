@@ -3,7 +3,7 @@ import { syncNow, AuthError } from './sync.js';
 import { tx, req, kvGet } from './db.js';
 import { nextOccurrence } from './repeat.js';
 
-const VERSION = '0.91.0';
+const VERSION = '0.92.0';
 const CACHE = `todo-app-v${VERSION}`;
 const SHELL = [
   'index.html', 'errlog.js', 'style.css', 'app.js', 'db.js', 'sync.js', 'parse.js', 'suggest.js', 'dates.js', 'repeat.js', 'signin.js', 'devices.js', 'keys.js', 'live.js', 'menu.js', 'search.js', 'trash.js', 'review.js', 'projects.js', 'clarify.js', 'newver.js',
