@@ -39,6 +39,7 @@ Lists shows your other lists, as the app does (all but the Inbox and Tasks, shar
 Enter opens a list: open items grouped by first `#tag`, then, in a shopping list, by store. `x` tick, `a` add to
 this list, `e` edit, `m` move, Enter details, Esc or Backspace back. In a shopping list `a` and `e` read `#tags` and a
 trailing `@store` (in `e` it replaces the store) instead of dates.
+`s` picks an item's store (type to filter or name a new one; Enter sets it, Space adds or removes it), then moves on to the next item without one.
 It uses the standard library only, so it opens at once: it shows the last download and refreshes in the background.
 `jd --bar` prints the Today count (the Inbox count when Today is off) for a Waybar custom module (`return-type: json`); jd sends signal 20 on quit.
 Sign in once with `jd login` (same address and token files as above). Other editing stays in the app.

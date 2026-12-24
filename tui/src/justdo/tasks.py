@@ -43,6 +43,7 @@ LOOK: dict[tuple[str, bool], int] = {}  # (colour name, on the selected row) -> 
 KEYS = [("j k  ↓ ↑", "move"), ("gg  G", "first, last"), ("h l  ← →  Tab", "previous, next screen"),
         ("g+letter  1-9", "go to a screen"), ("o", "open the task's project"),
         ("⏎", "open a project or list, or a task's details"), ("esc  h", "back (in details); esc quits a list"), ("x  Space", "done"), ("a", "add; area (in details)"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
+        ("s", "store in a shopping list (space in the picker: add or remove)"),
         ("n", "notes (in details)"), ("A", "area"), ("c+letter", "context in Next (ca: all)"), ("r", "refresh"), ("?", "this list"), ("q", "quit")]
 
 
@@ -249,10 +250,20 @@ def download(server: str, token: str) -> dict:
     me = call(server, token, "GET", "/api/me")
     s = call(server, token, "POST", "/api/sync", {"since": 0, "pull": True, "changes": []}, timeout=30)
     keep = set(s.get("list_ids") or [])
+    bought: dict[str, list[str]] = {}  # list id -> the stores of its done items, for the store picker's order
+    for i in s.get("items", []):
+        if i.get("done") and i.get("store") and not i.get("deleted"):
+            bought.setdefault(i["list_id"], []).append(i["store"])
+    try:
+        store_set = call(server, token, "GET", "/api/store-set")
+    except Failed:
+        store_set = []
     data = {
         "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name", "today_on", "areas")} | {"inbox_id": s.get("inbox_id")},
         "lists": [l for l in s.get("lists", []) if not l.get("deleted") and l["id"] in keep],
         "items": [i for i in s.get("items", []) if not i.get("deleted") and not i.get("done")],
+        "bought": {k: v for k, v in bought.items() if k in keep},
+        "store_set": store_set if isinstance(store_set, list) else [],
     }
     p = cache_path()
     p.parent.mkdir(parents=True, exist_ok=True)
@@ -297,6 +308,19 @@ def fold(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", s.lower()) if not unicodedata.combining(c))
 
 
+def split_stores(value: str | None) -> list[str]:
+    """An item's `store` text holds several stores joined with ", " (as web/todo/parse.js)."""
+    out: dict[str, str] = {}
+    for part in (value or "").split(","):
+        if name := part.strip():
+            out.setdefault(name.lower(), name)
+    return list(out.values())
+
+
+def join_stores(names: list[str]) -> str | None:
+    return ", ".join(split_stores(",".join(names))) or None
+
+
 def context_keys(contexts: list[dict]) -> dict[str, str]:
     """Letter for each context key: its first letter, on a clash the next free letter of its name; never 'a'."""
     used, out = {"a"}, {}
@@ -314,6 +338,8 @@ class Model:
         self.me = data.get("me") or {}
         self.lists = {l["id"]: l for l in data.get("lists", [])}
         self.items = {i["id"]: i for i in data.get("items", [])}
+        self.bought = data.get("bought") or {}
+        self.store_set = data.get("store_set") or []
 
     def task_list(self, i) -> bool:
         l = self.lists.get(i.get("list_id"))
@@ -440,13 +466,39 @@ class Model:
             return out + [("no tag" if tagged else "", i) for i in rest]
         groups: dict[str, tuple[str, list]] = {}
         for i in rest:
-            names = [n.strip() for n in (i.get("store") or "").split(",") if n.strip()]
-            for name in names or [""]:
+            for name in split_stores(i.get("store")) or [""]:
                 groups.setdefault(name.lower(), (name or "No store", []))[1].append(i)
         for key in sorted(groups, key=lambda k: (k == "", fold(k))):
             name, its = groups[key]
             out += [(name, i) for i in its]
         return out
+
+    def store_choices(self, lid: str) -> list[str]:
+        """The store picker's names: those used in this list (most used first, bought items count too), then those of
+        other shopping lists, then the rest of the user's store set (the web app's store sheet)."""
+        here: dict[str, int] = {}
+        other: dict[str, int] = {}
+        names = {n.lower(): n for n in self.store_set}  # the spelling shown
+        shops = {k for k, l in self.lists.items() if l.get("kind") == "shopping"}
+        used = [(i.get("list_id"), i.get("store")) for i in self.items.values()]
+        used += [(k, v) for k, values in self.bought.items() for v in values]
+        for l, value in used:
+            if l in shops:
+                for n in split_stores(value):
+                    names.setdefault(n.lower(), n)
+                    counts = here if l == lid else other
+                    counts[n.lower()] = counts.get(n.lower(), 0) + 1
+        order = lambda counts: sorted(counts, key=lambda k: (-counts[k], fold(k)))  # noqa: E731
+        keys = dict.fromkeys([*order(here), *order(other), *(n.lower() for n in self.store_set)])
+        return [names[k] for k in keys]
+
+    def next_without_store(self, order: list[str], at: int) -> str | None:
+        """The first item after row `at` of `order` (item ids in display order, wrapping) that has no store."""
+        for iid in order[at + 1:] + order[:at]:
+            i = self.items.get(iid)
+            if i and iid != order[at] and not split_stores(i.get("store")):
+                return iid
+        return None
 
     # moving a task (the same targets and fields as the app's "Move to project" and "Move to" sheets)
     def move_targets(self, i, area: str = "") -> list[tuple[str, str, str]]:
@@ -676,6 +728,8 @@ class App:
         else:
             due = [] if (self.model.lists.get(self.list_id) or {}).get("kind") == "shopping" else [("d", "due")]
             keys = [("x", "done"), ("e", "edit"), *due, ("m", "move")]
+            if (self.model.lists.get(self.list_id) or {}).get("kind") == "shopping":
+                keys.append(("s", "store"))
             rs = self.rows()
             if not self.project and 0 <= self.cur < len(rs) and self.project_of(rs[self.cur]):
                 keys.append(("o", "project"))
@@ -861,7 +915,8 @@ class App:
         due = [] if shop else [("d", "due")]
         area = [] if shop or self.model.parent(i) else [("a", "area")]
         project = [("o", "project")] if self.project_of(i) else []
-        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), *due, ("m", "move"), *area, *project, ("x", "done"), ("esc", "back")])
+        store = [("s", "store")] if shop else []
+        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), *due, ("m", "move"), *store, *area, *project, ("x", "done"), ("esc", "back")])
         if refresh:
             scr.refresh()
 
@@ -1052,6 +1107,8 @@ class App:
             self.edit_due(scr, i)
         elif ch == "m":
             self.move(scr, i)
+        elif ch == "s" and self.model.shopping(i):
+            self.set_store(scr, i, advance=False)
         elif ch == "a" and not self.model.shopping(i):
             self.edit_area(scr, i)
         elif ch == "o":
@@ -1149,13 +1206,24 @@ class App:
         if key != now:
             self.patch(i["id"], {"area": key}, f"Area {name}: {i.get('text')}" if key else f"No area: {i.get('text')}")
 
-    def pick(self, scr, title: str, targets: list[tuple]) -> tuple | None:
-        """A list over the rows, narrowed by typing; the chosen (kind, id, name), or None on Esc."""
+    def pick(self, scr, title: str, targets: list[tuple], label: str = "Move to: ", marked: set[str] = frozenset(),
+             new=None, toggle: bool = False) -> tuple | None:
+        """A list over the rows, narrowed by typing; the chosen (kind, id, name), or None on Esc.
+
+        The ids in `marked` get the green dot. `new(text)` gives the entry offered first when no name is the typed
+        text. With `toggle`, Space on an empty filter returns ("toggle", id, name).
+        """
         curses.curs_set(1)
-        text, cur, choice = "", 0, None
+        text, cur, choice = "", None, None
         hints = {"project": "project", "list": "list"}
         while True:
             found = [t for t in targets if fold(text) in fold(t[2])]
+            typed = new(text) if new else None
+            if typed and not any(t[0] != "none" and fold(t[2]) == fold(typed[1]) for t in targets):
+                found.insert(0, typed)
+                if cur is None:  # the cursor starts on a match, so that "mer⏎" picks Mercator
+                    cur = 1 if len(found) > 1 else 0
+            cur = cur or 0
             cur = max(0, min(cur, len(found) - 1))
             scr.erase()
             h, w = scr.getmaxyx()
@@ -1164,15 +1232,21 @@ class App:
             start = max(0, cur - room + 1)
             if not found:
                 put(scr, 3, 2, "No match.", look("muted"))
-            for n, (kind, _, name) in enumerate(found[start:start + room]):
+            for n, (kind, key, name) in enumerate(found[start:start + room]):
                 sel = start + n == cur
                 if sel:
                     select_row(scr, 3 + n)
                 x = put(scr, 3 + n, 2, name, look("fg", sel, bold=sel)) + 2
+                if key in marked:
+                    put(scr, 3 + n, x - 1, "●", look("green", sel))
                 put(scr, 3 + n, x, hints.get(kind, ""), look("muted", sel))
-            x = put(scr, h - 2, 2, "Move to: ", look("muted"))
+            x = put(scr, h - 2, 2, label, look("muted"))
             shown = text[-max(1, w - x - 3):]
             put(scr, h - 2, x, shown, look("fg"))
+            if toggle and not text:
+                xx = x + 3
+                for k, what in (("⏎", "set"), ("space", "add/remove"), ("esc", "cancel")):
+                    xx = put(scr, h - 2, put(scr, h - 2, xx, k, look("fg")) + 1, what, look("muted")) + 2
             scr.move(h - 2, max(0, min(w - 1, x + len(shown))))
             scr.refresh()
             try:
@@ -1185,18 +1259,67 @@ class App:
                 if found:
                     choice = found[cur]
                     break
+            elif ch == " " and toggle and not text:
+                if found and found[cur][0] == "store":
+                    choice = ("toggle", *found[cur][1:])
+                    break
             elif ch in (curses.KEY_DOWN, "\x0e"):  # Ctrl+N
                 cur += 1
             elif ch in (curses.KEY_UP, "\x10"):  # Ctrl+P
                 cur -= 1
             elif ch in ("\x7f", "\b", curses.KEY_BACKSPACE):
-                text, cur = text[:-1], 0
+                text, cur = text[:-1], None
             elif ch == "\x15":  # Ctrl+U
-                text, cur = "", 0
+                text, cur = "", None
             elif isinstance(ch, str) and ch.isprintable():
-                text, cur = text + ch, 0
+                text, cur = text + ch, None
         curses.curs_set(0)
         return choice
+
+    def set_store(self, scr, i: dict, advance: bool):
+        """The store picker. With `advance` (from the list), then on to the next item that has no store."""
+        lid = i["list_id"]
+        names = self.model.store_choices(lid)
+        now = split_stores(i.get("store"))
+        has = {n.lower() for n in now}
+        targets = [("store", n, n) for n in names] + [("none", "", "No store")]
+
+        def new(text):  # as the web app: no leading "@", no commas, a capital first letter
+            name = " ".join(text.lstrip("@").replace(",", " ").split())
+            return ("new", name[:1].upper() + name[1:], f'+ New store "{name[:1].upper() + name[1:]}"') if name else None
+
+        choice = self.pick(scr, i.get("text") or "", targets, "Store: ",
+                           {n for n in names if n.lower() in has}, new, toggle=True)
+        if not choice:
+            return
+        kind, name, _ = choice
+        if kind == "toggle":
+            rest = [n for n in now if n.lower() != name.lower()]
+            value = join_stores(rest if len(rest) < len(now) else [*now, name])
+        else:
+            value = join_stores([name])
+        with self.lock:
+            if i["id"] not in self.model.items:
+                self.msg = Err("Not saved: changed elsewhere")
+                return
+            order = [r["id"] for r in self.rows()] if advance else []
+            at = self.cur
+        ok = f"{value or 'No store'}: {i.get('text')}"
+        if value != join_stores(now):
+            with self.lock:
+                self.model.items[i["id"]]["store"] = value
+        target, done = i["id"], False
+        if advance and value and 0 <= at < len(order):
+            with self.lock:
+                found = self.model.next_without_store(order, at)
+            target, done = found or i["id"], not found
+        if advance:
+            self.cur = next((n for n, r in enumerate(self.rows()) if r["id"] == target), self.cur)
+        if done:
+            ok = "All items have a store"
+        self.msg = ok
+        if value != join_stores(now):
+            self.patch(i["id"], {"store": value}, ok)
 
     def move(self, scr, i: dict):
         targets = self.model.move_targets(i, self.area)
@@ -1314,6 +1437,8 @@ class App:
                 self.edit_due(scr, rs[self.cur])
             elif ch == "m" and rs and not listing and not lists:
                 self.move(scr, rs[self.cur])
+            elif ch == "s" and rs and self.list_id and self.model.shopping(rs[self.cur]):
+                self.set_store(scr, rs[self.cur], advance=True)
             elif ch == "a":
                 self.add(scr)
             elif ch == "r":

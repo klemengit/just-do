@@ -1,6 +1,7 @@
 """`jd`: the screen rules on a hand-built download (area filter, Projects list, counts)."""
 
 import json
+import threading
 from datetime import date, datetime, timezone
 
 import pytest
@@ -320,3 +321,51 @@ def test_edit_due_sends_time_and_keeps_or_clears_the_reminder():
     assert typed("", remind_at=at) == ("2030-05-06 9:00", [{"remind": None}])
     assert typed("", due="2030-05-06") == ("2030-05-06", [{"due": None}])
     assert typed("")[1] == []
+
+
+def shop_model():
+    m = tasks.Model({
+        "me": {},
+        "lists": [{"id": "s", "kind": "shopping", "name": "Shop"}, {"id": "o", "kind": "shopping", "name": "Other"}],
+        "items": [item("milk", 1, "s"), item("bread", 2, "s"), item("nails", 3, "s", store="Obi, Hofer"),
+                  item("eggs", 4, "s", store="hofer"), item("paint", 5, "o", store="Jub")],
+        "bought": {"s": ["Lidl", "Lidl", "Lidl"]},
+        "store_set": ["Spar", "lidl"],
+    })
+    return m
+
+
+def test_store_choices_order():
+    # this list by use (bought ones count), then other lists, then the rest of the store set
+    assert shop_model().store_choices("s") == ["lidl", "Hofer", "Obi", "Jub", "Spar"]
+
+
+def test_next_without_store_wraps():
+    m = shop_model()
+    order = ["nails", "milk", "eggs", "bread"]
+    assert m.next_without_store(order, 1) == "bread"
+    assert m.next_without_store(order, 3) == "milk"
+    m.items["bread"]["store"] = "Spar"
+    assert m.next_without_store(order, 1) is None
+
+
+@pytest.mark.parametrize("start, choice, value", [
+    ("milk", ("store", "Hofer", "Hofer"), "Hofer"),
+    ("nails", ("toggle", "Obi", "Obi"), "Hofer"),
+    ("nails", ("toggle", "Spar", "Spar"), "Obi, Hofer, Spar"),
+    ("nails", ("none", "", "No store"), None),
+])
+def test_set_store_patches_and_moves_on(monkeypatch, start, choice, value):
+    app = tasks.App.__new__(tasks.App)
+    app.model, app.lock = shop_model(), threading.Lock()
+    app.view, app.project, app.list_id, app.ctx, app.area, app.msg = "lists", None, "s", "", "", ""
+    app.server, app.token = "x", "y"
+    sent = []
+    monkeypatch.setattr(tasks, "call", lambda *a: sent.append(a[2:]))
+    app.write = lambda fn, ok: fn()
+    app.pick = lambda *a, **k: choice
+    app.cur = [r["id"] for r in app.rows()].index(start)
+    app.set_store(None, app.model.items[start], advance=True)
+    assert sent == [("PATCH", f"/api/items/{start}", {"store": value})]
+    at = app.rows()[app.cur]["id"]
+    assert at == ("bread" if start == "milk" else "milk" if value else "nails")
