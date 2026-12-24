@@ -2,8 +2,9 @@
 
 Standard library only, so it starts at once. It shows the last downloaded data first and refreshes in the
 background. Today, Next and Projects can be
-filtered by area (Work, Personal ...). Ticking, adding, editing text and due dates and moving a task go straight to the server. Settings and token are shared with `just-do`
-(~/.config/just-do/); `jd login` signs in.
+filtered by area (Work, Personal ...). Enter shows a task's details, with a wrapping editor for its text and notes.
+Ticking, adding, editing and moving a task go straight to the server; dates, repeats and #tags typed in the text are
+read as in the web app. Settings and token are shared with `just-do` (~/.config/just-do/); `jd login` signs in.
 """
 
 from __future__ import annotations
@@ -22,10 +23,10 @@ import unicodedata
 import urllib.error
 import urllib.request
 import uuid
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import store
+from . import quickadd, store
 
 VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n"), ("projects", "Projects", "p")]
 DEFAULT_AREAS = [{"key": "work", "name": "Work"}, {"key": "personal", "name": "Personal"}]
@@ -39,9 +40,9 @@ PALETTES = {
 }
 LOOK: dict[tuple[str, bool], int] = {}  # (colour name, on the selected row) -> attribute; filled by setup_colours
 KEYS = [("j k  ↓ ↑", "move"), ("gg  G", "first, last"), ("h l  ← →  Tab", "previous, next screen"),
-        ("g+letter  1-9", "go to a screen"), ("gp", "on a step: open its project"), ("⏎", "open a project"),
-        ("esc", "back, or quit"), ("x  Space", "done"), ("a", "add"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
-        ("A", "area"), ("c+letter", "context in Next (ca: all)"), ("r", "refresh"), ("?", "this list"), ("q", "quit")]
+        ("g+letter  1-9", "go to a screen"), ("gp", "on a step: open its project"),
+        ("⏎", "open a project, or a task's details"), ("esc  h", "back (in details); esc quits a list"), ("x  Space", "done"), ("a", "add"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
+        ("n", "notes (in details)"), ("A", "area"), ("c+letter", "context in Next (ca: all)"), ("r", "refresh"), ("?", "this list"), ("q", "quit")]
 
 
 class Err(str):
@@ -101,6 +102,70 @@ def select_row(scr, y: int) -> None:
     if 0 <= y < h and w > 4:
         scr.addnstr(y, 1, " " * (w - 2), w - 2, look("fg", True))
         scr.addnstr(y, 0, "▌", 1, look("blue"))
+
+
+def rule(scr, y: int, title: str) -> None:
+    """A section heading: ─ title ──────."""
+    w = scr.getmaxyx()[1]
+    x = put(scr, y, 2, "─ ", look("dim"))
+    x = put(scr, y, x, title, look("muted"))
+    if x < w - 3:
+        put(scr, y, x, " " + "─" * max(0, w - 3 - x), look("dim"))
+
+
+def wrap(text: str, width: int) -> list[tuple[int, int]]:
+    """The screen rows of `text` as (start, end) slices: broken at newlines and after spaces, long words cut."""
+    rows, start = [], 0
+    for line in text.split("\n"):
+        a, end = start, start + len(line)
+        while end - a > width:
+            cut = text.rfind(" ", a, a + width)
+            cut = a + width if cut < 0 else cut + 1
+            rows.append((a, cut))
+            a = cut
+        rows.append((a, end))
+        start = end + 1
+    return rows
+
+
+def row_of(rows: list[tuple[int, int]], pos: int) -> int:
+    return max(n for n, (a, _) in enumerate(rows) if a <= pos)
+
+
+def row_move(text: str, pos: int, width: int, key: str) -> int:
+    """The cursor after "up", "down", "home" or "end" in the wrapped text."""
+    rows = wrap(text, width)
+    k = row_of(rows, pos)
+    col = pos - rows[k][0]
+    k = max(0, min(len(rows) - 1, k + {"up": -1, "down": 1}.get(key, 0)))
+    a, b = rows[k]
+    # in a row that goes on in the next one, the position after its last character is the next row's start
+    last = b - 1 if k + 1 < len(rows) and rows[k + 1][0] == b else b
+    return a if key == "home" else last if key == "end" else min(a + col, last)
+
+
+def day_name(iso: str) -> str:
+    """"Fri 2026-12-25" (English, whatever the locale)."""
+    d = date.fromisoformat(iso[:10])
+    return f"{('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')[d.weekday()]} {d.isoformat()}"
+
+
+def clock(iso: str) -> str:
+    """A UTC reminder time as local "Fri 2026-12-25 17:00"."""
+    t = datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone()
+    return f"{day_name(t.date().isoformat())} {t:%H:%M}"
+
+
+def summary(text: str, fields: dict) -> str:
+    """The text and what was read out of it, for the message line."""
+    out = [text]
+    if fields.get("due"):
+        out.append(f"due {day_name(fields['due'])}")
+    if remind := fields.get("remind_at") or fields.get("remind"):
+        out.append(f"remind {clock(remind)[-5:]}")
+    if fields.get("repeat"):
+        out.append(f"repeats {quickadd.describe(fields['repeat']).lower()}")
+    return " · ".join(out + [f"#{t}" for t in fields.get("tags") or []])
 
 
 # ---- server ---------------------------------------------------------------
@@ -364,6 +429,8 @@ class App:
         self.cur = 0
         self.msg = "" if cached else "Loading…"
         self.help = False  # the full key list is shown
+        self.detail: str | None = None  # the task whose details are open
+        self.scroll = 0  # in the details
         self.lock = threading.Lock()
         self.dirty = True
 
@@ -373,7 +440,9 @@ class App:
             try:
                 data = download(self.server, self.token)
                 with self.lock:
-                    self.model, self.loaded, self.msg = Model(data), True, ""
+                    self.model, self.loaded = Model(data), True
+                    if self.msg in ("Loading…", "Refreshing…"):  # the result of a change stays until the next key
+                        self.msg = ""
             except Failed as e:
                 with self.lock:
                     self.msg = Err(e)
@@ -456,6 +525,11 @@ class App:
                 put(scr, y, 18, what, look("muted"))
             scr.refresh()
             return
+        if self.detail:
+            if self.detail in self.model.items:
+                self.draw_detail(scr)
+                return
+            self.detail = None  # done or deleted elsewhere
         self.draw_header(scr)
         top = 3
         ctxs = self.model.me.get("contexts") or []
@@ -472,9 +546,7 @@ class App:
         rs = self.rows()
         if self.project:
             pr = self.model.items[self.project]
-            x = put(scr, top, 2, "─ ", look("dim"))
-            x = put(scr, top, x, pr.get("name") or pr.get("text") or "", look("muted"))
-            put(scr, top, x, " " + "─" * max(0, w - 3 - x), look("dim")) if x < w - 3 else None
+            rule(scr, top, pr.get("name") or pr.get("text") or "")
             top += 1
         self.cur = max(0, min(self.cur, len(rs) - 1))
         room = max(1, h - 3 - top)  # a blank row, the help line and the bottom padding stay free
@@ -513,35 +585,115 @@ class App:
                 extra.append(("@" + names[i["context"]], "green"))
             for t, colour in extra:
                 xx = put(scr, yy, xx, t, look(colour, sel)) + 2
-        if self.msg:
-            put(scr, h - 2, 2, self.msg, look("red" if isinstance(self.msg, Err) else "fg"))
-        else:
-            x = 2
-            for key, what in self.help_pairs():
-                x = put(scr, h - 2, put(scr, h - 2, x, key, look("fg")) + 1, what, look("muted")) + 2
+        self.draw_foot(scr, self.help_pairs())
         scr.refresh()
 
-    def prompt(self, scr, label: str, initial: str = "") -> str | None:
-        """One-line editor on the help line; the stripped text, or None when cancelled with Esc."""
+    def draw_foot(self, scr, pairs: list[tuple[str, str]]) -> None:
+        """The message, else the key line."""
+        h = scr.getmaxyx()[0]
+        if self.msg:
+            put(scr, h - 2, 2, self.msg, look("red" if isinstance(self.msg, Err) else "fg"))
+            return
+        x = 2
+        for key, what in pairs:
+            x = put(scr, h - 2, put(scr, h - 2, x, key, look("fg")) + 1, what, look("muted")) + 2
+
+    def heading(self, i: dict) -> str:
+        """The project's name, else the list's."""
+        p = self.model.parent(i)
+        if p:
+            return p.get("name") or p.get("text") or ""
+        return (self.model.lists.get(i.get("list_id")) or {}).get("name") or ""
+
+    def detail_lines(self, i: dict, width: int) -> list[list[tuple[int, str, int]]]:
+        """The details as screen rows of (column, text, attribute)."""
+        m = self.model
+        text = i.get("text") or ""
+        out = [[(2, text[a:b], look("fg", bold=True))] for a, b in wrap(text, width)] + [[]]
+        fields = []
+        if i.get("due"):
+            late = i["due"][:10] < date.today().isoformat()
+            fields.append(("Due", day_name(i["due"]) + (" · late" if late else ""), "red" if late else "yellow"))
+        if i.get("remind_at"):
+            fields.append(("Remind", clock(i["remind_at"]), "fg"))
+        ctx = next((c["name"] for c in m.me.get("contexts") or [] if c["key"] == i.get("context")), None)
+        if ctx:
+            fields.append(("Context", "@" + ctx, "green"))
+        area = next((a["name"] for a in m.areas() if a["key"] == m.area_of(i)), None)
+        if area:
+            fields.append(("Area", area, "fg"))
+        if m.state(i) == "waiting":
+            who = f" for {i['waiting_for']}" if i.get("waiting_for") else ""
+            when = f" · {day_name(i['state_date'])}" if i.get("state_date") else ""
+            fields.append(("State", "waiting" + who + when, "magenta"))
+        elif m.state(i) == "later":
+            fields.append(("State", "someday" + (f" · {day_name(i['state_date'])}" if i.get("state_date") else ""), "muted"))
+        if i.get("repeat"):
+            fields.append(("Repeat", quickadd.describe(i["repeat"]), "fg"))
+        if i.get("tags"):
+            fields.append(("Tags", " ".join(f"#{t}" for t in i["tags"]), "fg"))
+        for label, value, colour in fields:
+            for n, (a, b) in enumerate(wrap(value, max(1, width - 10))):
+                out.append([(2, "" if n else label, look("muted")), (12, value[a:b], look(colour))])
+        notes = (i.get("notes") or "").replace("\r", "").replace("\t", " ").strip("\n")
+        if notes:
+            out += [[], [(2, "Notes", look("muted"))]]
+            out += [[(2, notes[a:b], look("fg"))] for a, b in wrap(notes, width)]
+        return out
+
+    def draw_detail(self, scr) -> None:
+        h, w = scr.getmaxyx()
+        i = self.model.items[self.detail]
+        rule(scr, 1, self.heading(i))
+        lines = self.detail_lines(i, max(1, w - 4))
+        room = max(1, h - 6)
+        self.scroll = max(0, min(self.scroll, len(lines) - room))
+        for y, line in enumerate(lines[self.scroll:self.scroll + room], 3):
+            for x, text, attr in line:
+                put(scr, y, x, text, attr)
+        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), ("d", "due"), ("m", "move"), ("x", "done"), ("esc", "back")])
+        scr.refresh()
+
+    def prompt(self, scr, label: str, initial: str = "", box: str | None = None) -> str | None:
+        """Line editor; the stripped text, or None when cancelled with Esc.
+
+        On the help line, scrolling sideways; with `box` (a heading) on its own screen, wrapped over rows.
+        """
         curses.curs_set(1)
         text, pos, off = initial, len(initial), 0
         while True:
             h, w = scr.getmaxyx()
-            room = max(1, w - 4 - len(label))
-            off = max(min(off, pos), pos - room + 1)  # scroll so the cursor stays visible
-            scr.move(h - 2, 0)
-            scr.clrtoeol()
-            x = put(scr, h - 2, 2, label, look("muted"))
-            put(scr, h - 2, x, text[off:off + room], look("fg"))
-            scr.move(h - 2, min(w - 1, x + pos - off))
+            if box is None:
+                room = max(1, w - 4 - len(label))
+                off = max(min(off, pos), pos - room + 1)  # scroll so the cursor stays visible
+                scr.move(h - 2, 0)
+                scr.clrtoeol()
+                x = put(scr, h - 2, 2, label, look("muted"))
+                put(scr, h - 2, x, text[off:off + room], look("fg"))
+                scr.move(h - 2, min(w - 1, x + pos - off))
+            else:
+                width = max(1, w - 5)  # one column stays free for the cursor at the end of a full row
+                rows = wrap(text, width)
+                k = row_of(rows, pos)
+                room = max(1, h - 7)
+                off = max(min(off, k), k - room + 1)
+                scr.erase()
+                rule(scr, 1, box)
+                put(scr, 3, 2, label, look("muted"))
+                for y, (a, b) in enumerate(rows[off:off + room], 4):
+                    put(scr, y, 2, text[a:b].replace("\t", " "), look("fg"))
+                x = put(scr, h - 2, put(scr, h - 2, 2, "⏎", look("fg")) + 1, "save", look("muted")) + 2
+                put(scr, h - 2, put(scr, h - 2, x, "esc", look("fg")) + 1, "cancel", look("muted"))
+                scr.move(max(0, min(h - 1, 4 + k - off)), max(0, min(w - 1, 2 + pos - rows[k][0])))
             scr.refresh()
             try:
                 ch = scr.get_wch()
             except curses.error:  # the 150 ms key timeout of the main loop
                 continue
             if ch == curses.KEY_RESIZE:  # or the old prompt line stays where it was
-                with self.lock:
-                    self.draw(scr)
+                if box is None:
+                    with self.lock:
+                        self.draw(scr)
                 continue
             if ch in ("\n", "\r", curses.KEY_ENTER):
                 break
@@ -559,10 +711,12 @@ class App:
                 pos = max(0, pos - 1)
             elif ch == curses.KEY_RIGHT:
                 pos = min(len(text), pos + 1)
+            elif box is not None and ch in (curses.KEY_UP, curses.KEY_DOWN):
+                pos = row_move(text, pos, width, "up" if ch == curses.KEY_UP else "down")
             elif ch in ("\x01", curses.KEY_HOME):
-                pos = 0
+                pos = 0 if box is None else row_move(text, pos, width, "home")
             elif ch in ("\x05", curses.KEY_END):
-                pos = len(text)
+                pos = len(text) if box is None else row_move(text, pos, width, "end")
             elif isinstance(ch, str) and ch.isprintable():
                 text, pos = text[:pos] + ch + text[pos:], pos + 1
         curses.curs_set(0)
@@ -572,15 +726,87 @@ class App:
         """Show the change at once, then send it."""
         with self.lock:
             if item_id in self.model.items:
-                self.model.items[item_id].update(fields)
+                # PATCH calls the reminder time `remind`, the items call it `remind_at`
+                self.model.items[item_id].update({"remind_at" if k == "remind" else k: v for k, v in fields.items()})
         self.write(lambda: call(self.server, self.token, "PATCH", f"/api/items/{item_id}", fields), ok)
 
-    def edit_text(self, scr, i: dict, listing: bool):
+    def edit_text(self, scr, i: dict, listing: bool, box: str | None = None):
         key = "name" if listing and i.get("name") else "text"  # a project row shows its name
         old = i.get(key) or ""
-        new = self.prompt(scr, "Edit: ", old)
-        if new and new != old.strip():
+        new = self.prompt(scr, "Text" if box else "Edit: ", old, box)
+        if not new or new == old.strip():
+            return
+        if listing:
             self.patch(i["id"], {key: new}, f"Saved: {new}")
+            return
+        text, found = quickadd.parse(new, datetime.now())
+        if not text:
+            return
+        if "remind_at" in found:
+            found["remind"] = found.pop("remind_at")
+        if "tags" in found:
+            found["tags"] = list(dict.fromkeys([*(i.get("tags") or []), *found["tags"]]))
+        self.patch(i["id"], {"text": text, **found}, f"Saved: {summary(text, found)}")
+
+    def edit_notes(self, scr, i: dict):
+        old = (i.get("notes") or "").replace("\r", "")
+        new = self.prompt(scr, "Notes", old, self.heading(i))
+        if new is not None and new != old.strip():
+            self.patch(i["id"], {"notes": new}, "Notes saved")
+
+    def add(self, scr):
+        pr = self.model.items.get(self.project or "")
+        raw = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ")
+        lid = pr["list_id"] if pr else self.model.inbox_id()
+        if not raw or not lid:
+            return
+        text, found = quickadd.parse(raw, datetime.now())
+        if not text:
+            return
+        body = {"id": str(uuid.uuid4()), "list_id": lid, "text": text, **found, "ts": int(time.time() * 1000)}
+        if pr:
+            body["parent_id"] = pr["id"]
+        with self.lock:
+            self.model.items[body["id"]] = {**body, "position": body["ts"], "created_at": body["ts"]}
+        self.write(lambda: call(self.server, self.token, "POST", "/api/items", body), f"Added: {summary(text, found)}")
+
+    def done(self, i: dict):
+        with self.lock:
+            if not i.get("repeat"):
+                self.model.items.pop(i["id"], None)
+        self.write(lambda: call(self.server, self.token, "PATCH", f"/api/items/{i['id']}", {"done": True}),
+                   f"Done: {i.get('text')}")
+
+    def close_detail(self):
+        """Back to the list, with the cursor on that task if it is still there."""
+        tid, self.detail = self.detail, None
+        self.cur = next((n for n, i in enumerate(self.rows()) if i["id"] == tid), self.cur)
+
+    def detail_key(self, scr, ch) -> bool:
+        """A key in the details; False when it quits."""
+        i = self.model.items.get(self.detail)
+        if ch == "q":
+            return False
+        if i is None or ch in ("\x1b", "h", "\x7f", "\b", curses.KEY_BACKSPACE, curses.KEY_LEFT):
+            self.close_detail()
+        elif ch == "e":
+            self.edit_text(scr, i, False, self.heading(i))
+        elif ch == "n":
+            self.edit_notes(scr, i)
+        elif ch == "d":
+            self.edit_due(scr, i)
+        elif ch == "m":
+            self.move(scr, i)
+        elif ch == "x":
+            self.done(i)
+            self.close_detail()
+        elif ch in ("j", curses.KEY_DOWN):
+            self.scroll += 1
+        elif ch in ("k", curses.KEY_UP):
+            self.scroll -= 1
+        elif ch == "?":
+            self.help, self.msg = True, ""
+        return True
 
     def edit_due(self, scr, i: dict):
         old = (i.get("due") or "")[:10]
@@ -689,6 +915,12 @@ class App:
             if self.help:  # any key closes the key list
                 self.help = ch == curses.KEY_RESIZE
                 continue
+            if ch != curses.KEY_RESIZE and self.msg not in ("Loading…", "Refreshing…"):
+                self.msg = ""
+            if self.detail:
+                if not self.detail_key(scr, ch):
+                    return
+                continue
             rs = self.rows()
             if pending:
                 k, pending = pending, ""
@@ -717,6 +949,8 @@ class App:
             elif ch in ("\n", "\r", curses.KEY_ENTER):
                 if listing and rs:
                     self.open_project(rs[self.cur]["id"])
+                elif rs:
+                    self.detail, self.scroll = rs[self.cur]["id"], 0
             elif ch == "A":
                 self.cycle_area()
             elif isinstance(ch, str) and ch in "123456789":
@@ -737,12 +971,7 @@ class App:
                 d = -1 if ch in ("h", curses.KEY_LEFT, curses.KEY_BTAB) else 1
                 self.go(vs[(n + d) % len(vs)])
             elif ch in ("x", " ") and rs and not listing:  # never tick a whole project from the list
-                i = rs[self.cur]
-                with self.lock:
-                    if not i.get("repeat"):
-                        self.model.items.pop(i["id"], None)
-                self.write(lambda i=i: call(self.server, self.token, "PATCH", f"/api/items/{i['id']}", {"done": True}),
-                           f"Done: {i.get('text')}")
+                self.done(rs[self.cur])
             elif ch == "e" and rs:
                 self.edit_text(scr, rs[self.cur], listing)
             elif ch == "d" and rs and not listing:
@@ -750,16 +979,7 @@ class App:
             elif ch == "m" and rs and not listing:
                 self.move(scr, rs[self.cur])
             elif ch == "a":
-                pr = self.model.items.get(self.project or "")
-                text = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ")
-                lid = pr["list_id"] if pr else self.model.inbox_id()
-                if text and lid:
-                    body = {"id": str(uuid.uuid4()), "list_id": lid, "text": text, "ts": int(time.time() * 1000)}
-                    if pr:
-                        body["parent_id"] = pr["id"]
-                    with self.lock:
-                        self.model.items[body["id"]] = {**body, "position": body["ts"], "created_at": body["ts"]}
-                    self.write(lambda: call(self.server, self.token, "POST", "/api/items", body), f"Added: {text}")
+                self.add(scr)
             elif ch == "r":
                 self.msg = "Refreshing…"
                 self.refresh()

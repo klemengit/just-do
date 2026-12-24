@@ -1,11 +1,11 @@
 """`jd`: the screen rules on a hand-built download (area filter, Projects list, counts)."""
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
-from justdo import tasks
+from justdo import quickadd, tasks
 
 
 def item(i, pos, lid="t", **kw):
@@ -107,3 +107,92 @@ def test_bar_status(monkeypatch, capsys, items, cls):
     tasks.bar_status("", None)
     out = json.loads(capsys.readouterr().out)
     assert (out["text"], out["class"]) == ("\U000f0752", cls)
+
+
+NOW = datetime(2026, 11, 16, 10, 30)  # Monday, as in web/tests/dates.test.mjs
+
+
+# (text, phrase, due, local reminder time), taken from web/tests/dates.test.mjs
+@pytest.mark.parametrize("text, phrase, due, at", [
+    ("Call mum today", "today", "2026-11-16", None), ("Call mum Tomorrow At 9", "Tomorrow At 9", "2026-11-17", "09:00"),
+    ("x monday", "monday", "2026-11-23", None), ("x wed", "wed", "2026-11-18", None),
+    ("x next friday", "next friday", "2026-11-20", None), ("Meeting 14. jan 16:00", "14. jan 16:00", "2027-01-14", "16:00"),
+    ("x in 3 days", "in 3 days", "2026-11-19", None), ("x in 14 hours", "in 14 hours", "2026-11-17", "00:30"),
+    ("x next week", "next week", "2026-11-23", None), ("x 21st November", "21st November", "2026-11-21", None),
+    ("x nov 21", "nov 21", "2026-11-21", None), ("x 3 nov", "3 nov", "2027-11-03", None),
+    ("x 21.11.", "21.11.", "2026-11-21", None), ("x 21/11", "21/11", "2026-11-21", None),
+    ("x at 9", "at 9", "2026-11-17", "09:00"), ("x noon", "noon", "2026-11-16", "12:00"),
+    ("x at 5pm tomorrow", "at 5pm tomorrow", "2026-11-17", "17:00"), ("x tomorrow, 8:15", "tomorrow, 8:15", "2026-11-17", "08:15"),
+    ("x tonight at 8", "tonight at 8", "2026-11-16", "20:00"), ("Pay rent on the 1st tomorrow", "tomorrow", "2026-11-17", None),
+    ("Dentist tom 3pm", "tom 3pm", "2026-11-17", "15:00"), ("Dentist monday 5-6pm", "monday 5-6pm", "2026-11-23", "17:00"),
+    ("x tomorrow 11-1pm", "tomorrow 11-1pm", "2026-11-17", "11:00"), ("x tomorrow from 5 to 6pm", "tomorrow from 5 to 6pm", "2026-11-17", "17:00"),
+    ("x from 17-18", "from 17-18", "2026-11-16", "17:00"), ("x at 6", "at 6", "2026-11-16", "18:00"),
+    ("x at 7", "at 7", "2026-11-17", "07:00"), ("x at 03", "at 03", "2026-11-17", "03:00"),
+    ("x 3:30", "3:30", "2026-11-16", "15:30"), ("x 03:30", "03:30", "2026-11-17", "03:30"),
+    ("x tomorrow 5-17", "tomorrow 5-17", "2026-11-17", "05:00"), ("Call tomorrow and friday", "tomorrow", "2026-11-17", None),
+])
+def test_find_date(text, phrase, due, at):
+    m = quickadd.find_date(text, NOW)
+    assert (m["phrase"], m["due"], m["remind"] and f"{m['remind']:%H:%M}") == (phrase, due, at)
+
+
+@pytest.mark.parametrize("text", [
+    "monogram", "sunny day", "meet at the pub", "at", "Buy 2 at the shop", "1.5 kg flour", "tomorrowland",
+    "Satisfy the client", "v14.jan", "32 nov", "31.2.", "in 3 dayz", "x 25:00", "Call Tom", "Buy tomatoes",
+    "Buy 2-3 items", "Read page 5-6", "Score 3-1", "Buy 2 to 3 items", "x in 999999999 days",
+])
+def test_no_date(text):
+    assert quickadd.find_date(text, NOW) is None
+
+
+@pytest.mark.parametrize("raw, text, fields", [
+    ("call Bob tomorrow", "call Bob", {"due": "2026-11-17"}),
+    ("Ask if friday works for them", "Ask if works for them", {"due": "2026-11-20"}),  # anywhere in the text
+    ("  Pay   fri rent ", "Pay rent", {"due": "2026-11-20"}),
+    ("tomorrow", "tomorrow", {"due": "2026-11-17"}),  # nothing left: the text is kept
+    ("water plants every week", "water plants", {"repeat": "w:1", "due": "2026-11-16"}),
+    ("gym every thu and monday", "gym", {"repeat": "w:1:mo,th", "due": "2026-11-16"}),
+    ("bins every other week fri", "bins", {"repeat": "w:2", "due": "2026-11-20"}),
+    ("read #Work paper #x @home", "read paper @home", {"tags": ["work", "x"]}),
+    ("#only", "", {"tags": ["only"]}),
+    ("plain  text", "plain text", {}),
+])
+def test_parse_text(raw, text, fields):
+    assert quickadd.parse(raw, NOW) == (text, fields)
+
+
+def test_parse_reminder_is_utc():
+    text, fields = quickadd.parse("call at 5pm", NOW)
+    at = datetime(2026, 11, 16, 17).astimezone(timezone.utc)
+    assert (text, fields) == ("call", {"due": "2026-11-16", "remind_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")})
+
+
+def test_add_and_edit_send_the_parsed_fields(monkeypatch):
+    app = tasks.App.__new__(tasks.App)
+    app.model, app.project, app.server, app.token = model(), None, "", ""
+    app.lock = tasks.threading.Lock()
+    sent, messages = [], []
+    monkeypatch.setattr(tasks, "call", lambda s, t, method, path, body=None: sent.append((method, body)))
+    app.write = lambda fn, ok: (fn(), messages.append(ok))
+    app.prompt = lambda *a, **k: "call Bob 25.12.2099 at 5pm #a"
+    app.add(None)
+    body = sent[-1][1]
+    assert (body["text"], body["due"], body["tags"]) == ("call Bob", "2099-12-25", ["a"]) and "remind_at" in body
+    assert messages[-1] == "Added: call Bob · due Fri 2099-12-25 · remind 17:00 · #a"
+    app.model.items["loose"]["tags"] = ["old"]
+    app.edit_text(None, app.model.items["loose"], False)
+    method, fields = sent[-1]
+    assert method == "PATCH" and set(fields) == {"text", "due", "remind", "tags"} and fields["tags"] == ["old", "a"]
+    assert app.model.items["loose"]["remind_at"] == fields["remind"] and "remind" not in app.model.items["loose"]
+
+
+def test_wrap_and_row_moves():
+    text = "one two three\nfour"
+    rows = tasks.wrap(text, 8)
+    assert [text[a:b] for a, b in rows] == ["one two ", "three", "four"]
+    assert [b - a for a, b in tasks.wrap("x" * 9, 4)] == [4, 4, 1]
+    assert tasks.row_move(text, 2, 8, "down") == 10
+    assert tasks.row_move(text, 10, 8, "up") == 2
+    assert tasks.row_move(text, 2, 8, "end") == 7  # not onto the next row
+    assert tasks.row_move(text, 10, 8, "end") == 13 and tasks.row_move(text, 10, 8, "home") == 8
+    assert tasks.row_move(text, 16, 8, "down") == 16
