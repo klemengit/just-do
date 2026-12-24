@@ -1,0 +1,12 @@
+[Unit]
+Description=jd reminders as desktop notifications
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/jd --notify
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=graphical-session.target

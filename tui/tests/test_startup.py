@@ -11,7 +11,7 @@ from justdo import tasks
 
 # only needed after the first frame (or not by `jd` at all)
 LATE = {"urllib.request", "http.client", "ssl", "email", "uuid", "getpass", "subprocess", "asyncio", "textual",
-        "justdo.quickadd"}
+        "justdo.quickadd", "justdo.notify"}
 IMPORT_MS = 25  # about 1.8x the time measured (14 ms); the old 34 ms must fail
 VIEWS_MS = 50  # measured: 4 ms
 

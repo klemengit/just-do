@@ -54,6 +54,18 @@ similar modules are imported in the function that uses them. `tests/test_startup
 imported at start again, or when the import or the screen rules get much slower. `jd --bench` prints the times.
 
 `d` takes `today`, `tomorrow`, a weekday, `next week`, `in 3 days`, `25.12`, `25.12.2027` or `2027-01-31` (English,
-as in the app); an empty line clears the date. In a prompt: arrows, Home/End, `Ctrl+U` clears, Enter saves, Esc cancels.
+as in the app), each with an optional time that also sets the reminder (`fri 9:00`, `tomorrow 14`, `25.12 8:30`;
+`9:00` alone is today, or tomorrow once it has passed). As in the app, a date without a time and an empty line leave
+the reminder; an empty line on a task without a date clears the reminder. In a prompt: arrows, Home/End, `Ctrl+U` clears, Enter saves, Esc cancels.
+
+### Notifications
+
+`jd --notify` runs in the background and shows each reminder of your open tasks and list items as a desktop
+notification (`notify-send`; "Open" opens `jd`). It downloads every 5 minutes and uses the last download when offline.
+Reminders more than 15 minutes old at start are counted in one "missed reminders" notification. Calendar events are
+not included. `--once` checks once and exits; `--dry-run` prints instead of notifying. To run it at login:
+
+    cp contrib/jd-notify.service ~/.config/systemd/user/
+    systemctl --user daemon-reload && systemctl --user enable --now jd-notify
 
 Tests: `cd tui && uv run pytest -q`.

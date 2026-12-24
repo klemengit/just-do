@@ -276,3 +276,47 @@ def test_open_project_of_task():
     assert (app.view, app.project, app.detail) == ("projects", "paper", None)
     app.goto_project(app.model.items["loose"])
     assert app.msg == "Not in a project"
+
+
+@pytest.mark.parametrize("text, due, at", [
+    ("fri", "2026-12-25", None), ("25.12", "2026-12-25", None), ("dec 26", "2026-12-26", None),
+    ("fri 9:00", "2026-12-25", "25 9:00"), ("tomorrow 14", "2026-12-25", "25 14:00"),
+    ("25.12 8:30", "2026-12-25", "25 8:30"), ("2026-12-25 9:00", "2026-12-25", "25 9:00"),
+    ("tom at 9 pm", "2026-12-25", "25 21:00"), ("dec 26 14", "2026-12-26", "26 14:00"),
+    ("15:00", "2026-12-24", "24 15:00"), ("9:00", "2026-12-25", "25 9:00"),  # 9:00 has passed, as on the web
+])
+def test_read_when(text, due, at):
+    got_due, remind = tasks.read_when(text, datetime(2026, 12, 24, 12, 0))
+    assert (got_due, remind and f"{remind.day} {remind.hour}:{remind.minute:02}") == (due, at)
+
+
+@pytest.mark.parametrize("text", ["soon", "14", "call 9:00", "fri 25:00", "31.4 9:00"])
+def test_read_when_rejects(text):
+    assert tasks.read_when(text, datetime(2026, 12, 24, 12, 0)) is None
+
+
+def test_edit_due_sends_time_and_keeps_or_clears_the_reminder():
+    at = quickadd.utc_iso(datetime(2030, 5, 6, 9, 0))
+
+    def typed(text, **kw):
+        app = tasks.App.__new__(tasks.App)
+        app.msg, sent, seen = "", [], {}
+        app.patch = lambda item_id, fields, ok: sent.append(fields)
+
+        def prompt(scr, label, initial="", read=None):
+            seen["old"] = initial
+            return initial if text == "=" else text
+
+        app.prompt = prompt
+        app.edit_due(None, {"id": "a", "text": "a", **kw})
+        return seen["old"], sent
+
+    both = {"due": "2030-05-06", "remind_at": at}
+    assert typed("=", **both) == ("2030-05-06 9:00", [])
+    assert typed("2030-05-07 10:00", **both)[1] == [
+        {"due": "2030-05-07", "remind": quickadd.utc_iso(datetime(2030, 5, 7, 10, 0))}]
+    assert typed("2030-05-07", **both)[1] == [{"due": "2030-05-07"}]
+    assert typed("", **both)[1] == [{"due": None}]
+    assert typed("", remind_at=at) == ("2030-05-06 9:00", [{"remind": None}])
+    assert typed("", due="2030-05-06") == ("2030-05-06", [{"due": None}])
+    assert typed("")[1] == []

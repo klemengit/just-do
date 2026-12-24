@@ -279,6 +279,11 @@ def detect(raw: str, now: datetime, dropped: set[str] | None = None) -> tuple[di
     return find_date(masked, now, dropped), rep
 
 
+def utc_iso(local: datetime) -> str:
+    """A local time as the server takes a reminder."""
+    return local.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def parse(raw: str, now: datetime, dropped: set[str] | None = None) -> tuple[str, dict]:
     """`raw` without its date, repeat and #tag words, and the fields they set (due, remind_at, repeat, tags).
 
@@ -289,7 +294,7 @@ def parse(raw: str, now: datetime, dropped: set[str] | None = None) -> tuple[str
     if found:
         fields["due"] = found["due"]
         if found["remind"]:
-            fields["remind_at"] = found["remind"].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            fields["remind_at"] = utc_iso(found["remind"])
     if rep:
         fields["repeat"] = rep["rule"]
         fields.setdefault("due", first_occurrence(rep["rule"], now.date()))

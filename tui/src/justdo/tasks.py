@@ -4,7 +4,8 @@ Standard library only, so it starts at once. It shows the last downloaded data f
 background. Today, Next and Projects can be
 filtered by area (Work, Personal ...). Enter shows a task's details, with a wrapping editor for its text and notes.
 Ticking, adding, editing and moving a task go straight to the server; dates, repeats and #tags typed in the text are
-read as in the web app (^d in the editor keeps a phrase as text). Settings and token are shared with `just-do` (~/.config/just-do/); `jd login` signs in.
+read as in the web app (^d in the editor keeps a phrase as text). `jd --notify` shows reminders as desktop
+notifications (notify.py). Settings and token are shared with `just-do` (~/.config/just-do/); `jd login` signs in.
 
 Import only what the first frame needs; anything else is imported in the function that uses it (see test_startup).
 """
@@ -209,6 +210,10 @@ class Failed(Exception):
     pass
 
 
+class SignedOut(Failed):
+    pass
+
+
 def call(server: str, token: str | None, method: str, path: str, body=None, timeout: float = 15):
     import urllib.error  # imported here: keeps startup fast (see test_startup)
     import urllib.request  # imported here: keeps startup fast (see test_startup)
@@ -225,7 +230,7 @@ def call(server: str, token: str | None, method: str, path: str, body=None, time
                 raise Failed("this is the public address; use the tailnet address")
     except urllib.error.HTTPError as e:
         if e.code == 401:
-            raise Failed("not signed in: run  jd login") from e
+            raise SignedOut("not signed in: run  jd login") from e
         try:
             detail = json.loads(e.read()).get("detail")
         except Exception:  # noqa: BLE001 - any unreadable body
@@ -251,10 +256,11 @@ def download(server: str, token: str) -> dict:
     }
     p = cache_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(p.with_suffix(".tmp"), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    tmp = p.with_suffix(f".{os.getpid()}.tmp")  # `jd --notify` writes the same cache
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(data, f)
-    os.replace(p.with_suffix(".tmp"), p)
+    os.replace(tmp, p)
     return data
 
 
@@ -505,6 +511,37 @@ def parse_due(text: str, today: date) -> str | None:
             return d.isoformat()
     except (ValueError, OverflowError):
         pass
+    return None
+
+
+def read_when(text: str, now: datetime) -> tuple[str, datetime | None] | None:
+    """The whole of `text` as a date with an optional time: (due, local reminder or None); None when it is neither.
+
+    Dates as in `parse_due`, times and combined phrases as in quick add; "tomorrow 14" and "25.12 8:30" also work.
+    """
+    from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
+    def phrase(s: str) -> dict | None:
+        found = quickadd.find_date(s, now)
+        return found if found and (found["start"], found["end"]) == (0, len(s)) else None
+
+    def day(s: str) -> str | None:
+        if due := parse_due(s, now.date()):
+            return due
+        found = phrase(s)
+        return found["due"] if found and not found["remind"] else None
+
+    words = text.split()
+    s = " ".join(words)
+    if due := day(s):
+        return due, None
+    if found := phrase(s):
+        return found["due"], found["remind"]
+    for n in (1, 2):  # a date, then the time: "14", "8:30", "at 9", "9 pm"
+        head, tail = " ".join(words[:-n]), " ".join(words[-n:])
+        at = phrase(tail) or phrase(f"at {tail}")
+        if head and at and at["remind"] and (due := day(head)):
+            return due, datetime.combine(date.fromisoformat(due), at["remind"].time())
     return None
 
 
@@ -829,11 +866,12 @@ class App:
             scr.refresh()
 
     def prompt(self, scr, label: str, initial: str = "", box: str | None = None,
-               dropped: set[str] | None = None) -> str | None:
+               dropped: set[str] | None = None, read=None) -> str | None:
         """Line editor; the stripped text, or None when cancelled with Esc.
 
         On the help line, scrolling sideways; with `box` (a heading) on its own screen, wrapped over rows.
         With `dropped`, date and repeat phrases are marked once the text is changed; Ctrl+D adds them to `dropped`.
+        With `read` (the due prompt), the whole text is marked when it gives a (due, reminder) pair.
         """
         from . import quickadd  # imported here: keeps startup fast (see test_startup)
 
@@ -845,10 +883,12 @@ class App:
             if dropped is not None and text != initial:
                 now = datetime.now()
                 found, rep = quickadd.detect(text, now, dropped)
+            elif read and text != initial and (got := read(text, datetime.now())):
+                found = {"start": 0, "end": len(text), "due": got[0], "remind": got[1]}
             hint = date_hint(found, rep, date.today())
             spans = [(m["start"], m["end"]) for m in (found, rep) if m]
             if box is None:
-                drop = [("  ^d ", "keep as text")] if hint else []
+                drop = [("  ^d ", "keep as text")] if hint and dropped is not None else []
                 wide = sum(len(a) + len(b) for a, b in hint + drop) + 3 * max(0, len(hint) - 1)
                 beside = bool(hint) and w - 6 - len(label) - wide >= 20  # else the hint goes on the row below
                 room = max(1, w - 4 - len(label) - (wide + 2 if beside else 0))
@@ -862,7 +902,8 @@ class App:
                     hy, hx = h - 2 if beside else h - 1, max(2, w - 2 - wide)
                     put_hint(scr, hy, hx, hint)
                     hx += wide - sum(len(a) + len(b) for a, b in drop)
-                    put(scr, hy, put(scr, hy, hx + 2, "^d", look("fg")) + 1, "keep as text", look("muted"))
+                    if drop:
+                        put(scr, hy, put(scr, hy, hx + 2, "^d", look("fg")) + 1, "keep as text", look("muted"))
                 scr.move(h - 2, min(w - 1, x + pos - off))
             else:
                 width = max(1, w - 5)  # one column stays free for the cursor at the end of a full row
@@ -877,7 +918,7 @@ class App:
                 for y, (a, b) in enumerate(shown, 4):
                     put_marked(scr, y, 2, text, a, b, spans)
                 put_hint(scr, min(4 + len(shown) + 1, h - 3), 2, hint)
-                keys = [("⏎", "save"), *([("^d", "keep as text")] if hint else []), ("esc", "cancel")]
+                keys = [("⏎", "save"), *([("^d", "keep as text")] if hint and dropped is not None else []), ("esc", "cancel")]
                 x = 2
                 for key, what in keys:
                     x = put(scr, h - 2, put(scr, h - 2, x, key, look("fg")) + 1, what, look("muted")) + 2
@@ -1027,15 +1068,33 @@ class App:
         return True
 
     def edit_due(self, scr, i: dict):
-        old = (i.get("due") or "")[:10]
-        text = self.prompt(scr, "Due: ", old)
-        if text is None:
+        """Date, or date and time (which sets the reminder). As in the app, a date alone or an empty line leaves the
+        reminder; an empty line on a task without a date clears it."""
+        due_was, remind_was = (i.get("due") or "")[:10] or None, i.get("remind_at")
+        old = due_was or ""
+        if remind_was:
+            at = datetime.fromisoformat(remind_was.replace("Z", "+00:00")).astimezone()
+            old = f"{due_was or at.date().isoformat()} {at.hour}:{at.minute:02}"
+        text = self.prompt(scr, "Due: ", old, read=read_when)
+        if text is None or (text and text == old):
             return
-        due = parse_due(text, date.today()) if text else None
-        if text and not due:
+        got = read_when(text, datetime.now()) if text else (None, None)
+        if got is None:
             self.msg = Err(f"Not a date: {text}")
-        elif due != (old or None):
-            self.patch(i["id"], {"due": due}, f"Due {due}: {i.get('text')}" if due else f"No due date: {i.get('text')}")
+            return
+        due, at = got
+        name = i.get("text")
+        if at:
+            from . import quickadd  # imported here: keeps startup fast (see test_startup)
+
+            remind = quickadd.utc_iso(at)
+            self.patch(i["id"], {"due": due, "remind": remind}, f"Due {due} · remind {clock(remind)[-5:]}: {name}")
+        elif not text and not due_was:
+            if remind_was:
+                self.patch(i["id"], {"remind": None}, f"No reminder: {name}")
+        elif due != due_was:
+            kept = f" · reminder kept, {clock(remind_was)}" if remind_was else ""
+            self.patch(i["id"], {"due": due}, (f"Due {due}" if due else "No due date") + f"{kept}: {name}")
 
     def edit_area(self, scr, i: dict):
         """A small picker over the details. A project step has its project's area, so it offers none (as the app)."""
@@ -1329,6 +1388,10 @@ def main(argv: list[str] | None = None) -> None:
         return bar_status(server, token)
     if not token:
         sys.exit("jd: not signed in. Run:  jd login")
+    if argv[:1] == ["--notify"]:
+        from . import notify  # imported here: keeps startup fast (see test_startup)
+
+        return notify.main(server, argv[1:])
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
     curses.wrapper(App(server, token).run)
