@@ -1,8 +1,8 @@
 """What the web app's add box reads out of a task's text: date and time, repeat and #tags.
 
 A port of web/todo/dates.js (findDates), repeat.js (findRepeat, firstOccurrence, describe) and parse.js
-(extractTags). Keep the rules the same as there. `@word` is not read: the web app reads it only for shopping
-lists, and sets a task's context from its suggestion buttons.
+(extractTags). Keep the rules the same as there. `@word` is read only for shopping
+lists (`parse_shopping`), as in the web app; a task's context is set from its suggestion buttons.
 """
 
 from __future__ import annotations
@@ -236,6 +236,29 @@ def extract_tags(text: str) -> tuple[str, list[str]]:
 
     out = re.sub(r"(^|\s)#([\w-]+)(?=\s|$)", take, text)
     return re.sub(r"\s{2,}", " ", out).strip(), tags
+
+
+def parse_shopping(raw: str) -> tuple[str, dict]:
+    """A shopping item as the web app's parse.js reads it: #tags anywhere, the stores as the last `@word`s.
+
+    The server gives a known store its usual spelling. The text may come back empty.
+    """
+    s, tags = extract_tags(raw)
+    words = s.split()
+    n = len(words)
+    while n and len(words[n - 1]) > 1 and words[n - 1].startswith("@"):
+        n -= 1
+    text = " ".join(words[:n])
+    if not text:
+        return "", {}
+    fields: dict = {"tags": tags} if tags else {}
+    stores: dict[str, str] = {}
+    for w in words[n:]:
+        if name := w[1:].replace(",", ""):
+            stores.setdefault(name.lower(), name[0].upper() + name[1:])
+    if stores:
+        fields["store"] = ", ".join(stores.values())
+    return text, fields
 
 
 def detect(raw: str, now: datetime, dropped: set[str] | None = None) -> tuple[dict | None, dict | None]:

@@ -51,10 +51,10 @@ def test_projects_and_counts():
     m = model(areas=None)
     assert ids(m, "projects") == ["paper", "home"]
     assert ids(m, "projects", "personal") == ["home"]
-    assert [v for v, _, _ in model(today_on=False).views()] == ["inbox", "next", "projects"]
+    assert [v for v, _, _ in model(today_on=False).views()] == ["inbox", "next", "projects", "lists"]
     app = tasks.App.__new__(tasks.App)
     app.model, app.area = m, "work"
-    assert app.counts() == {"inbox": 1, "today": 0, "next": 2, "projects": 1}
+    assert app.counts() == {"inbox": 1, "today": 0, "next": 2, "projects": 1, "lists": 0}
 
 
 @pytest.mark.parametrize("text, due", [
@@ -170,6 +170,7 @@ def test_parse_reminder_is_utc():
 def test_add_and_edit_send_the_parsed_fields(monkeypatch):
     app = tasks.App.__new__(tasks.App)
     app.model, app.project, app.server, app.token = model(), None, "", ""
+    app.list_id = None
     app.lock = tasks.threading.Lock()
     sent, messages = [], []
     monkeypatch.setattr(tasks, "call", lambda s, t, method, path, body=None: sent.append((method, body)))
@@ -234,3 +235,44 @@ def test_messages_time_out_but_errors_stay(monkeypatch):
         expired = text == "Notes saved"
         assert app.expire_msg() == expired
         assert app.msg == ("" if expired else text)
+
+
+def test_kept_lists_and_list_order():
+    m = model()
+    m.lists["shop"] = {"id": "shop", "kind": "shopping", "name": "Shop", "position": 5, "members": [1, 2]}
+    m.lists["pack"] = {"id": "pack", "kind": "tasks", "name": "Packing", "position": 9, "pin_pos": 1}
+    m.lists["ref"] = {"id": "ref", "kind": "tasks", "name": "Reference", "position": 7}
+    assert [l["id"] for l in m.view("lists", "work")] == ["pack", "shop", "ref"]  # no Inbox, no Tasks
+
+    def add(i, pos, lid="shop", **kw):
+        m.items[i] = item(i, pos, lid=lid, **kw)
+
+    add("nostore", 1)
+    add("milk", 2, store="Spar, Lidl")
+    add("bread", 3, store="Lidl")
+    add("cake", 4, tags=["party"], store="Spar")
+    add("gone", 5, done=True)
+    add("sub", 6, parent_id="bread")
+    assert [(g, i["id"]) for g, i in m.list_rows("shop")] == [
+        ("#party", "cake"), ("Lidl", "milk"), ("Lidl", "bread"), ("Spar", "milk"), ("No store", "nostore")]
+    add("wait", 1, lid="pack", state="waiting")
+    add("socks", 2, lid="pack")
+    add("later", 3, lid="pack", state="later")
+    assert [(g, i["id"]) for g, i in m.list_rows("pack")] == [("", "socks"), ("", "wait")]
+    assert ("list", "shop") not in [(k, t) for k, t, _ in m.move_targets(m.items["socks"])]
+
+
+def test_parse_shopping():
+    assert quickadd.parse_shopping("milk 2l tomorrow #Meal @hofer @lidl") == (
+        "milk 2l tomorrow", {"tags": ["meal"], "store": "Hofer, Lidl"})
+    assert quickadd.parse_shopping("@hofer") == ("", {})
+    assert quickadd.parse_shopping("mail @ home") == ("mail @ home", {})
+
+
+def test_open_project_of_task():
+    app = tasks.App.__new__(tasks.App)
+    app.model, app.area, app.msg, app.detail, app.ctx = model(), "", "", "draft", ""
+    app.goto_project(app.model.items["draft"])
+    assert (app.view, app.project, app.detail) == ("projects", "paper", None)
+    app.goto_project(app.model.items["loose"])
+    assert app.msg == "Not in a project"

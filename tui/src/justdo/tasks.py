@@ -1,4 +1,4 @@
-"""`jd`: a small, fast terminal view of the todo tasks: Inbox, Today, Next and Projects.
+"""`jd`: a small, fast terminal view of the todo tasks: Inbox, Today, Next, Projects and Lists.
 
 Standard library only, so it starts at once. It shows the last downloaded data first and refreshes in the
 background. Today, Next and Projects can be
@@ -25,7 +25,8 @@ from pathlib import Path
 
 from . import store
 
-VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n"), ("projects", "Projects", "p")]
+VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n"), ("projects", "Projects", "p"),
+         ("lists", "Lists", "l")]
 DEFAULT_AREAS = [{"key": "work", "name": "Work"}, {"key": "personal", "name": "Personal"}]
 ICON = "\U000f0752"
 # the colours of the just-os `jos` apps (Tokyo Night, and Tokyo Night Day in the light theme)
@@ -39,8 +40,8 @@ PALETTES = {
 }
 LOOK: dict[tuple[str, bool], int] = {}  # (colour name, on the selected row) -> attribute; filled by setup_colours
 KEYS = [("j k  ↓ ↑", "move"), ("gg  G", "first, last"), ("h l  ← →  Tab", "previous, next screen"),
-        ("g+letter  1-9", "go to a screen"), ("gp", "on a step: open its project"),
-        ("⏎", "open a project, or a task's details"), ("esc  h", "back (in details); esc quits a list"), ("x  Space", "done"), ("a", "add; area (in details)"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
+        ("g+letter  1-9", "go to a screen"), ("o", "open the task's project"),
+        ("⏎", "open a project or list, or a task's details"), ("esc  h", "back (in details); esc quits a list"), ("x  Space", "done"), ("a", "add; area (in details)"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
         ("n", "notes (in details)"), ("A", "area"), ("c+letter", "context in Next (ca: all)"), ("r", "refresh"), ("?", "this list"), ("q", "quit")]
 
 
@@ -166,6 +167,8 @@ def summary(text: str, fields: dict) -> str:
         out.append(f"remind {clock(remind)[-5:]}")
     if fields.get("repeat"):
         out.append(f"repeats {quickadd.describe(fields['repeat']).lower()}")
+    if fields.get("store"):
+        out.append(f"@ {fields['store']}")
     return " · ".join(out + [f"#{t}" for t in fields.get("tags") or []])
 
 
@@ -367,7 +370,10 @@ class Model:
         return (self.parent(i) or i).get("area")
 
     def view(self, name: str, area: str = "") -> list[dict]:
-        """The items of a screen; `area` filters every screen but the Inbox ('' or a removed area is All)."""
+        """The items of a screen (the lists, for Lists); `area` filters every screen but the Inbox and Lists
+        ('' or a removed area is All)."""
+        if name == "lists":
+            return self.kept_lists()
         out = self._view(name)
         if name == "inbox" or not any(a["key"] == area for a in self.areas()):
             return out
@@ -397,9 +403,49 @@ class Model:
                        and not self.is_project(i, tree) and i.get("kind") != "reference"), key=order)
         return out
 
+    def kept_lists(self) -> list[dict]:
+        """As the app's Lists screen: every list except the Inbox and the Tasks list, pinned order, then name."""
+        skip = (self.inbox_id(), self.me.get("tasks_id"))
+
+        def order(l):
+            pin = l.get("pin_pos")
+            return ((l.get("position") or 0) if pin is None else pin, fold(l.get("name") or ""))
+
+        return sorted((l for l in self.lists.values() if l["id"] not in skip), key=order)
+
+    def shopping(self, i) -> bool:
+        return (self.lists.get(i.get("list_id")) or {}).get("kind") == "shopping"
+
+    def list_items(self, lid: str) -> list[dict]:
+        """A list's open top-level items: waiting ones last (Someday and reference items are not shown)."""
+        out = (i for i in self.items.values() if i.get("list_id") == lid and not i.get("done") and not self.parent(i)
+               and i.get("kind") != "reference" and self.state(i) != "later")
+        return sorted(out, key=lambda i: (self.state(i) == "waiting", i.get("position") or 0, i.get("created_at") or 0))
+
+    def list_rows(self, lid: str) -> list[tuple[str, dict]]:
+        """(heading, item) in the app's order: groups by first #tag; then the rest, in a shopping list by store
+        (an item with two stores is in both; "No store" last). '' is no heading."""
+        items = self.list_items(lid)
+        out = []
+        tagged = [i for i in items if i.get("tags")]
+        out += [("#" + i["tags"][0], i) for i in sorted(tagged, key=lambda i: fold(i["tags"][0]))]
+        rest = [i for i in items if not i.get("tags")]
+        if (self.lists.get(lid) or {}).get("kind") != "shopping":
+            return out + [("no tag" if tagged else "", i) for i in rest]
+        groups: dict[str, tuple[str, list]] = {}
+        for i in rest:
+            names = [n.strip() for n in (i.get("store") or "").split(",") if n.strip()]
+            for name in names or [""]:
+                groups.setdefault(name.lower(), (name or "No store", []))[1].append(i)
+        for key in sorted(groups, key=lambda k: (k == "", fold(k))):
+            name, its = groups[key]
+            out += [(name, i) for i in its]
+        return out
+
     # moving a task (the same targets and fields as the app's "Move to project" and "Move to" sheets)
     def move_targets(self, i, area: str = "") -> list[tuple[str, str, str]]:
-        """(kind, id, name) for the move picker: open projects, "No project", the user's own task lists."""
+        """(kind, id, name) for the move picker: open projects, "No project", the user's own task lists; for a
+        shopping item also the other shopping lists."""
         out = []
         parent = self.parent(i)
         plain = self.task_list(i) and not self.is_project(i) and not self.kids(i["id"]) and i.get("kind") != "reference"
@@ -409,7 +455,8 @@ class Model:
         if parent:
             out.append(("none", "", "No project"))
         out += [("list", l["id"], l.get("name") or "") for l in sorted(self.lists.values(), key=lambda l: l.get("position") or 0)
-                if l.get("kind") == "tasks" and (self.own(l) or l["id"] == self.inbox_id())  # the Inbox may be shared
+                if (l.get("kind") == "tasks" and (self.own(l) or l["id"] == self.inbox_id())  # the Inbox may be shared
+                    or l.get("kind") == "shopping" and self.shopping(i))
                 and l["id"] != i.get("list_id")]
         return out
 
@@ -473,6 +520,7 @@ class App:
         self.ctx = ""
         self.area = load_area()
         self.project: str | None = None  # the project whose steps are open
+        self.list_id: str | None = None  # the list whose items are open
         self.cur = 0
         self.msg = "" if cached else "Loading…"
         self.help = False  # the full key list is shown
@@ -530,6 +578,10 @@ class App:
             if self.project in self.model.items:
                 return [k for k in self.model.kids(self.project) if not k.get("done")]
             self.project = None  # done or deleted elsewhere
+        if self.list_id:
+            if self.list_id in self.model.lists:
+                return [i for _, i in self.model.list_rows(self.list_id)]
+            self.list_id = None  # deleted or left elsewhere
         rs = self.model.view(self.view, self.area)
         if self.view == "next" and self.ctx:
             rs = [i for i in rs if not i.get("context") or i["context"] == self.ctx]
@@ -539,14 +591,32 @@ class App:
         return {v: len(self.model.view(v, self.area)) for v, _, _ in self.model.views()}
 
     def go(self, view: str):
-        self.view, self.project, self.cur = view, None, 0
+        self.view, self.project, self.list_id, self.cur = view, None, None, 0
 
     def open_project(self, pid: str):
-        self.view, self.project, self.cur = "projects", pid, 0
+        self.view, self.project, self.list_id, self.cur = "projects", pid, None, 0
+
+    def open_list(self, lid: str):
+        self.view, self.project, self.list_id, self.cur = "lists", None, lid, 0
+
+    def project_of(self, i: dict) -> dict | None:
+        """The project the task is a step of, if any."""
+        p = self.model.parent(i)
+        return p if p and self.model.is_project(p) else None
+
+    def goto_project(self, i: dict):
+        """Open the task's project, with the cursor on the task."""
+        p = self.project_of(i)
+        if not p:
+            self.msg = "Not in a project"
+            return
+        self.detail = None
+        self.open_project(p["id"])
+        self.cur = next((n for n, k in enumerate(self.rows()) if k["id"] == i["id"]), 0)
 
     def back(self):
-        """From a project's steps to the list, with the cursor on that project."""
-        pid, self.project = self.project, None
+        """From a project's steps or a list's items back, with the cursor on that project or list."""
+        pid, self.project, self.list_id = self.project or self.list_id, None, None
         self.cur = next((n for n, i in enumerate(self.rows()) if i["id"] == pid), 0)
 
     def cycle_area(self):
@@ -556,15 +626,23 @@ class App:
         ring = ["", *keys]
         now = self.area if self.area in ring else ""
         self.area = ring[(ring.index(now) + 1) % len(ring)]
-        if not self.project:
+        if not self.project and self.view != "lists":
             self.cur = 0
         save_area(self.area)
 
     # drawing
     def help_pairs(self) -> list[tuple[str, str]]:
-        listing = self.view == "projects" and not self.project
-        keys = [("⏎", "open"), ("e", "edit")] if listing else [("x", "done"), ("e", "edit"), ("d", "due"), ("m", "move")]
-        back = [("esc", "back")] if self.project else []
+        if self.view == "lists" and not self.list_id:
+            keys = [("⏎", "open")]
+        elif self.view == "projects" and not self.project:
+            keys = [("⏎", "open"), ("e", "edit")]
+        else:
+            due = [] if (self.model.lists.get(self.list_id) or {}).get("kind") == "shopping" else [("d", "due")]
+            keys = [("x", "done"), ("e", "edit"), *due, ("m", "move")]
+            rs = self.rows()
+            if not self.project and 0 <= self.cur < len(rs) and self.project_of(rs[self.cur]):
+                keys.append(("o", "project"))
+        back = [("esc", "back")] if self.project or self.list_id else []
         return [("j/k", "move"), *keys, ("a", "add"), *back, ("?", "keys"), ("q", "quit")]
 
     def draw_header(self, scr):
@@ -609,24 +687,43 @@ class App:
                 x += 3
             top += 2
         rs = self.rows()
+        groups = [""] * len(rs)  # the heading each row is under
         if self.project:
             pr = self.model.items[self.project]
-            rule(scr, top, pr.get("name") or pr.get("text") or "")
-            top += 1
+            put(scr, top, 2, pr.get("name") or pr.get("text") or "", look("fg") | curses.A_BOLD)
+            top += 2  # the title, then a blank row; store and tag groups below use rules
+        elif self.list_id:
+            put(scr, top, 2, self.model.lists[self.list_id].get("name") or "", look("fg") | curses.A_BOLD)
+            top += 2
+            groups = [g for g, _ in self.model.list_rows(self.list_id)]
+        lines: list[tuple[str, int]] = []  # (heading, -1) or ('', row number)
+        for n, g in enumerate(groups):
+            if g and (not n or g != groups[n - 1]):
+                lines.append((g, -1))
+            lines.append(("", n))
         self.cur = max(0, min(self.cur, len(rs) - 1))
         room = max(1, h - 3 - top)  # a blank row, the help line and the bottom padding stay free
-        start = max(0, self.cur - room + 1)
+        start = max(0, next((k for k, (_, n) in enumerate(lines) if n == self.cur), 0) - room + 1)
         if not rs and self.loaded:
             put(scr, top, 2, "Nothing here.", look("muted"))
         names = {c["key"]: c["name"] for c in ctxs}
         today = date.today().isoformat()
-        for n, i in enumerate(rs[start:start + room]):
-            sel = start + n == self.cur
-            yy = top + n
+        for yy, (heading, n) in enumerate(lines[start:start + room], top):
+            if n < 0:
+                rule(scr, yy, heading)
+                continue
+            i = rs[n]
+            sel = n == self.cur
             if sel:
                 select_row(scr, yy)
-            p = self.model.parent(i)
             text = look("fg", sel, bold=sel)
+            if self.view == "lists" and not self.list_id:
+                xx = put(scr, yy, 2, i.get("name") or "", text) + 2
+                xx = put(scr, yy, xx, str(len(self.model.list_items(i["id"]))), look("muted", sel)) + 2
+                if not self.model.own(i):
+                    put(scr, yy, xx, "shared", look("dim", sel))
+                continue
+            p = self.model.parent(i)
             if self.view == "projects" and not self.project:
                 xx = put(scr, yy, 2, i.get("name") or i.get("text") or "", text) + 2
                 steps = [k for k in self.model.kids(i["id"]) if not k.get("done") and self.model.state(k) == "normal"]
@@ -639,6 +736,8 @@ class App:
                 xx = put(scr, yy, xx, (p.get("name") or p.get("text") or "") + " › ", look("blue", sel))
             xx = put(scr, yy, xx, i.get("text") or "", text) + 2
             extra = []
+            if i.get("store") and groups[n].startswith("#"):  # else the heading says the store
+                extra.append((i["store"], "muted"))
             if i.get("due"):
                 late = i["due"][:10] < today
                 extra.append((("late " if late else "") + i["due"][:10], "red" if late else "yellow"))
@@ -678,24 +777,27 @@ class App:
         text = i.get("text") or ""
         out = [[(2, text[a:b], look("fg", bold=True))] for a, b in wrap(text, width)] + [[]]
         fields = []
-        if i.get("due"):
+        shop = m.shopping(i)
+        if shop and i.get("store"):
+            fields.append(("Store", i["store"], "fg"))
+        if i.get("due") and not shop:
             late = i["due"][:10] < date.today().isoformat()
             fields.append(("Due", day_name(i["due"]) + (" · late" if late else ""), "red" if late else "yellow"))
-        if i.get("remind_at"):
+        if i.get("remind_at") and not shop:
             fields.append(("Remind", clock(i["remind_at"]), "fg"))
         ctx = next((c["name"] for c in m.me.get("contexts") or [] if c["key"] == i.get("context")), None)
-        if ctx:
+        if ctx and not shop:
             fields.append(("Context", "@" + ctx, "green"))
         area = next((a["name"] for a in m.areas() if a["key"] == m.area_of(i)), None)
-        if area:
+        if area and not shop:
             fields.append(("Area", area + (" · from the project" if m.parent(i) else ""), "fg"))
-        if m.state(i) == "waiting":
+        if m.state(i) == "waiting" and not shop:
             who = f" for {i['waiting_for']}" if i.get("waiting_for") else ""
             when = f" · {day_name(i['state_date'])}" if i.get("state_date") else ""
             fields.append(("State", "waiting" + who + when, "magenta"))
-        elif m.state(i) == "later":
+        elif m.state(i) == "later" and not shop:
             fields.append(("State", "someday" + (f" · {day_name(i['state_date'])}" if i.get("state_date") else ""), "muted"))
-        if i.get("repeat"):
+        if i.get("repeat") and not shop:
             fields.append(("Repeat", quickadd.describe(i["repeat"]), "fg"))
         if i.get("tags"):
             fields.append(("Tags", " ".join(f"#{t}" for t in i["tags"]), "fg"))
@@ -718,8 +820,11 @@ class App:
         for y, line in enumerate(lines[self.scroll:self.scroll + room], 3):
             for x, text, attr in line:
                 put(scr, y, x, text, attr)
-        area = [] if self.model.parent(i) else [("a", "area")]
-        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), ("d", "due"), ("m", "move"), *area, ("x", "done"), ("esc", "back")])
+        shop = self.model.shopping(i)
+        due = [] if shop else [("d", "due")]
+        area = [] if shop or self.model.parent(i) else [("a", "area")]
+        project = [("o", "project")] if self.project_of(i) else []
+        self.draw_foot(scr, [("e", "edit"), ("n", "notes"), *due, ("m", "move"), *area, *project, ("x", "done"), ("esc", "back")])
         if refresh:
             scr.refresh()
 
@@ -829,7 +934,8 @@ class App:
         key = "name" if listing and i.get("name") else "text"  # a project row shows its name
         old = i.get(key) or ""
         dropped: set[str] = set()
-        new = self.prompt(scr, "Text" if box else "Edit: ", old, box, None if listing else dropped)
+        shop = self.model.shopping(i)  # no dates there, only @store and #tags
+        new = self.prompt(scr, "Text" if box else "Edit: ", old, box, None if listing or shop else dropped)
         if not new or new == old.strip():
             return
         if listing:
@@ -837,7 +943,7 @@ class App:
             return
         from . import quickadd  # imported here: keeps startup fast (see test_startup)
 
-        text, found = quickadd.parse(new, datetime.now(), dropped)
+        text, found = quickadd.parse_shopping(new) if shop else quickadd.parse(new, datetime.now(), dropped)
         if not text:
             return
         if "remind_at" in found:
@@ -859,11 +965,14 @@ class App:
 
         pr = self.model.items.get(self.project or "")
         dropped: set[str] = set()
-        raw = self.prompt(scr, "Add step: " if pr else "Add to Inbox: ", dropped=dropped)
-        lid = pr["list_id"] if pr else self.model.inbox_id()
+        to = self.model.lists.get(self.list_id or "")
+        shop = bool(to) and to.get("kind") == "shopping"
+        label = "Add step: " if pr else f"Add to {to.get('name') if to else 'Inbox'}: "
+        raw = self.prompt(scr, label, dropped=None if shop else dropped)
+        lid = pr["list_id"] if pr else to["id"] if to else self.model.inbox_id()
         if not raw or not lid:
             return
-        text, found = quickadd.parse(raw, datetime.now(), dropped)
+        text, found = quickadd.parse_shopping(raw) if shop else quickadd.parse(raw, datetime.now(), dropped)
         if not text:
             return
         body = {"id": str(uuid.uuid4()), "list_id": lid, "text": text, **found, "ts": int(time.time() * 1000)}
@@ -883,7 +992,9 @@ class App:
     def close_detail(self):
         """Back to the list, with the cursor on that task if it is still there."""
         tid, self.detail = self.detail, None
-        self.cur = next((n for n, i in enumerate(self.rows()) if i["id"] == tid), self.cur)
+        rs = self.rows()
+        if not (0 <= self.cur < len(rs) and rs[self.cur]["id"] == tid):  # a row can be under two stores
+            self.cur = next((n for n, i in enumerate(rs) if i["id"] == tid), self.cur)
 
     def detail_key(self, scr, ch) -> bool:
         """A key in the details; False when it quits."""
@@ -896,12 +1007,14 @@ class App:
             self.edit_text(scr, i, False, self.heading(i))
         elif ch == "n":
             self.edit_notes(scr, i)
-        elif ch == "d":
+        elif ch == "d" and not self.model.shopping(i):
             self.edit_due(scr, i)
         elif ch == "m":
             self.move(scr, i)
-        elif ch == "a":
+        elif ch == "a" and not self.model.shopping(i):
             self.edit_area(scr, i)
+        elif ch == "o":
+            self.goto_project(i)
         elif ch == "x":
             self.done(i)
             self.close_detail()
@@ -1090,10 +1203,6 @@ class App:
                 if k == "g":
                     if ch == "g":
                         self.cur = 0
-                    p = self.model.parent(rs[self.cur]) if rs and 0 <= self.cur < len(rs) else None
-                    if ch == "p" and p and self.model.is_project(p):
-                        self.open_project(p["id"])
-                        continue
                     for v, _, key in self.model.views():
                         if ch == key:
                             self.go(v)
@@ -1105,13 +1214,16 @@ class App:
                         self.ctx, self.cur = keys[ch], 0
                 continue
             listing = self.view == "projects" and not self.project  # rows are projects, not tasks
-            if self.project and ch in ("\x1b", "\x7f", "\b", curses.KEY_BACKSPACE):
+            lists = self.view == "lists" and not self.list_id  # rows are lists
+            if (self.project or self.list_id) and ch in ("\x1b", "\x7f", "\b", curses.KEY_BACKSPACE):
                 self.back()
             elif ch in ("q", "\x1b"):
                 return
             elif ch in ("\n", "\r", curses.KEY_ENTER):
                 if listing and rs:
                     self.open_project(rs[self.cur]["id"])
+                elif lists and rs:
+                    self.open_list(rs[self.cur]["id"])
                 elif rs:
                     self.detail, self.scroll = rs[self.cur]["id"], 0
             elif ch == "A":
@@ -1133,13 +1245,15 @@ class App:
                 n = vs.index(self.view) if self.view in vs else 0
                 d = -1 if ch in ("h", curses.KEY_LEFT, curses.KEY_BTAB) else 1
                 self.go(vs[(n + d) % len(vs)])
-            elif ch in ("x", " ") and rs and not listing:  # never tick a whole project from the list
+            elif ch in ("x", " ") and rs and not listing and not lists:  # never tick a whole project from the list
                 self.done(rs[self.cur])
-            elif ch == "e" and rs:
+            elif ch == "e" and rs and not lists:
                 self.edit_text(scr, rs[self.cur], listing)
-            elif ch == "d" and rs and not listing:
+            elif ch == "o" and rs and not lists:
+                self.goto_project(rs[self.cur])
+            elif ch == "d" and rs and not listing and not lists and not self.model.shopping(rs[self.cur]):
                 self.edit_due(scr, rs[self.cur])
-            elif ch == "m" and rs and not listing:
+            elif ch == "m" and rs and not listing and not lists:
                 self.move(scr, rs[self.cur])
             elif ch == "a":
                 self.add(scr)
@@ -1177,7 +1291,7 @@ def bar_status(server: str, token: str | None) -> None:
         return
     m = Model(data)
     n = {v: len(m.view(v)) for v, _, _ in VIEWS}
-    tip = "  ".join(f"{name} {n[v]}" for v, name, _ in m.views())
+    tip = "  ".join(f"{name} {n[v]}" for v, name, _ in m.views() if v != "lists")
     if not m.me.get("today_on") and n["today"]:
         tip += f"\nDue {n['today']}"
     # the icon only; the colour says whether something is due or waits in the Inbox
