@@ -12,6 +12,7 @@ import getpass
 import json
 import locale
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -25,6 +26,14 @@ from pathlib import Path
 from . import store
 
 VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n")]
+# colour pairs: set up in App.run; 0 (no colour) where the terminal has none
+ACCENT, PROJECT, LATE, CONTEXT, WAITING, DUE = 1, 2, 3, 4, 5, 6
+
+
+def col(n: int) -> int:
+    return curses.color_pair(n) if curses.has_colors() else 0
+
+
 HELP = "j/k move  x tick  a add  g i/t/n screen  c+letter context  r refresh  q quit"
 
 
@@ -225,7 +234,7 @@ class App:
         cn = self.counts()
         for v, name, key in VIEWS:
             label = f" {name} {cn[v]} "
-            put(0, x, label, curses.A_REVERSE | curses.A_BOLD if v == self.view else curses.A_BOLD)
+            put(0, x, label, (curses.A_REVERSE | col(ACCENT) if v == self.view else 0) | curses.A_BOLD)
             x += len(label)
             put(0, x, f"g{key} ", curses.A_DIM)
             x += 4
@@ -236,7 +245,7 @@ class App:
             x = 1
             for k, name in [("", "All"), *[(c["key"], c["name"]) for c in ctxs]]:
                 lbl = f" {name} "
-                put(1, x, lbl, curses.A_REVERSE if k == self.ctx else 0)
+                put(1, x, lbl, curses.A_REVERSE | curses.A_BOLD | col(CONTEXT) if k == self.ctx else col(CONTEXT))
                 x += len(lbl)
                 letter = "a" if not k else keys.get(k)
                 if letter:
@@ -257,23 +266,25 @@ class App:
             p = self.model.parent(i)
             line = ("› " if sel else "  ")
             yy = top + n
-            put(yy, 1, line, curses.A_BOLD if sel else 0)
+            put(yy, 1, line, curses.A_BOLD | col(ACCENT) if sel else 0)
             xx = 3
             if p:
                 pn = (p.get("name") or p.get("text") or "") + " › "
-                put(yy, xx, pn, curses.A_DIM)
+                put(yy, xx, pn, col(PROJECT))
                 xx += len(pn)
             put(yy, xx, i.get("text") or "", curses.A_BOLD if sel else 0)
             xx += len(i.get("text") or "") + 2
             extra = []
             if i.get("due"):
-                extra.append(("late " if i["due"][:10] < today else "") + i["due"][:10])
+                late = i["due"][:10] < today
+                extra.append((("late " if late else "") + i["due"][:10], col(LATE if late else DUE)))
             if self.model.state(i) == "waiting":
-                extra.append("waiting" + (f" {i['waiting_for']}" if i.get("waiting_for") else ""))
+                extra.append(("waiting" + (f" {i['waiting_for']}" if i.get("waiting_for") else ""), col(WAITING)))
             if names.get(i.get("context")):
-                extra.append("@" + names[i["context"]])
-            if extra:
-                put(yy, xx, "  ".join(extra), curses.A_DIM)
+                extra.append(("@" + names[i["context"]], col(CONTEXT)))
+            for t, a in extra:
+                put(yy, xx, t, a)
+                xx += len(t) + 2
         put(h - 1, 1, self.msg or HELP, curses.A_DIM)
         scr.refresh()
 
@@ -301,7 +312,11 @@ class App:
 
     def run(self, scr):
         curses.curs_set(0)
-        curses.use_default_colors()
+        if curses.has_colors():
+            curses.use_default_colors()
+            for n, c in ((ACCENT, curses.COLOR_CYAN), (PROJECT, curses.COLOR_BLUE), (LATE, curses.COLOR_RED),
+                         (CONTEXT, curses.COLOR_GREEN), (WAITING, curses.COLOR_MAGENTA), (DUE, curses.COLOR_YELLOW)):
+                curses.init_pair(n, c, -1)
         scr.timeout(150)
         self.refresh()
         pending = ""
@@ -378,6 +393,25 @@ def login(server: str) -> None:
     print("Signed in.")
 
 
+def bar_status(server: str, token: str | None) -> None:
+    """Print the Today count as Waybar JSON (custom module, `return-type: json`)."""
+    data = None
+    if token:
+        try:
+            data = download(server, token)
+        except Failed:
+            pass
+    data = data or load_cache()
+    if data is None:
+        print(json.dumps({"text": "", "tooltip": "jd: not signed in", "class": "off"}))
+        return
+    m = Model(data)
+    n = {v: len(m.view(v)) for v, _, _ in VIEWS}
+    print(json.dumps({"text": f"\u2713 {n['today']}" if n["today"] else "\u2713",
+                      "tooltip": f"Today {n['today']}  Inbox {n['inbox']}  Next {n['next']}",
+                      "class": "due" if n["today"] else "clear"}))
+
+
 def main(argv: list[str] | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     server = store.resolve_server(None)
@@ -387,11 +421,15 @@ def main(argv: list[str] | None = None) -> None:
     if argv[:1] == ["login"]:
         return login(server)
     token = store.load_token()
+    if argv[:1] == ["--bar"]:
+        return bar_status(server, token)
     if not token:
         sys.exit("jd: not signed in. Run:  jd login")
     locale.setlocale(locale.LC_ALL, "")
     os.environ.setdefault("ESCDELAY", "25")
     curses.wrapper(App(server, token).run)
+    # ask the bar module (signal 20) to read the new count
+    subprocess.run(["pkill", "-RTMIN+20", "-x", "waybar"], stderr=subprocess.DEVNULL)
 
 
 if __name__ == "__main__":
