@@ -301,7 +301,10 @@ class App:
             scr.clrtoeol()
             scr.addnstr(h - 1, 1, label + text, w - 2)
             scr.refresh()
-            ch = scr.get_wch()
+            try:
+                ch = scr.get_wch()
+            except curses.error:  # the 150 ms key timeout of the main loop
+                continue
             if ch in ("\n", "\r"):
                 break
             if ch == "\x1b":
