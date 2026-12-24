@@ -1,5 +1,6 @@
 """`jd`: the screen rules on a hand-built download (area filter, Projects list, counts)."""
 
+import json
 from datetime import date
 
 import pytest
@@ -88,6 +89,21 @@ def test_move_fields():
     m = model()
     assert m.move_fields(m.items["loose"], "project", "paper", 100) == {"parent_id": "paper", "list_id": "t", "position": 1100}
     assert m.move_fields(m.items["mail"], "project", "home", 1) == {"parent_id": "home", "list_id": "t", "position": 1005}
-    assert m.move_fields(m.items["draft"], "none", "", 100) == {"parent_id": None, "position": 100}
+    assert m.move_fields(m.items["draft"], "none", "", 100) == {"parent_id": None, "list_id": "t", "position": 100}
     assert m.move_fields(m.items["draft"], "list", "in", 100) == {"list_id": "in", "parent_id": None}
     assert m.move_fields(m.items["loose"], "list", "in", 100) == {"list_id": "in"}
+    m.items["sub"] = item("sub", 9, lid="in", parent_id="mail")  # a subtask, not a project step, stays in its list
+    assert m.move_fields(m.items["sub"], "none", "", 100) == {"parent_id": None, "position": 100}
+
+
+@pytest.mark.parametrize("items, cls", [
+    ([], "clear"), ([item("a", 1, lid="in")], "inbox"),
+    ([item("a", 1, lid="in"), item("b", 2, due="2000-01-01")], "due"),
+])
+def test_bar_status(monkeypatch, capsys, items, cls):
+    m = model()
+    data = {"me": m.me, "lists": list(m.lists.values()), "items": items}
+    monkeypatch.setattr(tasks, "load_cache", lambda: data)
+    tasks.bar_status("", None)
+    out = json.loads(capsys.readouterr().out)
+    assert (out["text"], out["class"]) == ("\U000f0752", cls)

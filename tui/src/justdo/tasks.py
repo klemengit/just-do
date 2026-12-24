@@ -29,15 +29,78 @@ from . import store
 
 VIEWS = [("inbox", "Inbox", "i"), ("today", "Today", "t"), ("next", "Next", "n"), ("projects", "Projects", "p")]
 DEFAULT_AREAS = [{"key": "work", "name": "Work"}, {"key": "personal", "name": "Personal"}]
-# colour pairs: set up in App.run; 0 (no colour) where the terminal has none
-ACCENT, PROJECT, LATE, CONTEXT, WAITING, DUE = 1, 2, 3, 4, 5, 6
+ICON = "\U000f0752"
+# the colours of the just-os `jos` apps (Tokyo Night, and Tokyo Night Day in the light theme)
+PALETTES = {
+    "dark": {"fg": "c0caf5", "muted": "565f89", "dim": "3b4261", "sel": "292e42", "blue": "7aa2f7",
+             "green": "9ece6a", "yellow": "e0af68", "red": "f7768e", "magenta": "bb9af7"},
+    "light": {"fg": "3760bf", "muted": "68709a", "dim": "8990b3", "sel": "c4c8da", "blue": "2e7de9",
+              "green": "587539", "yellow": "8c6c3e", "red": "c64343", "magenta": "9854f1"},
+}
+LOOK: dict[tuple[str, bool], int] = {}  # (colour name, on the selected row) -> attribute; filled by setup_colours
+KEYS = [("j k  ↓ ↑", "move"), ("gg  G", "first, last"), ("h l  ← →  Tab", "previous, next screen"),
+        ("g+letter  1-9", "go to a screen"), ("gp", "on a step: open its project"), ("⏎", "open a project"),
+        ("esc", "back, or quit"), ("x  Space", "done"), ("a", "add"), ("e", "edit text"), ("d", "due date"), ("m", "move"),
+        ("A", "area"), ("c+letter", "context in Next (ca: all)"), ("r", "refresh"), ("?", "this list"), ("q", "quit")]
 
 
-def col(n: int) -> int:
-    return curses.color_pair(n) if curses.has_colors() else 0
+class Err(str):
+    """A message for the bottom line that is shown in red."""
 
 
-HELP = "j/k move  x tick  a add  e edit  d due  m move  Enter open  Esc back  g+letter/1-9 screen  A area  c+letter context  r refresh  q quit"
+def theme() -> str:
+    state = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    try:
+        return "light" if os.path.basename(os.readlink(os.path.join(state, "just-os", "theme"))) == "light" else "dark"
+    except OSError:
+        return "dark"
+
+
+def setup_colours() -> None:
+    """The exact colours where the terminal can redefine them, else the nearest ANSI ones."""
+    if not curses.has_colors():
+        return
+    curses.use_default_colors()
+    palette = PALETTES[theme()]
+    names = [n for n in palette if n != "sel"]
+    if curses.can_change_color() and curses.COLORS >= 32 and curses.COLOR_PAIRS > 2 * len(names):
+        slot = {n: 16 + k for k, n in enumerate(palette)}
+        for n, rgb in palette.items():
+            curses.init_color(slot[n], *(int(rgb[k:k + 2], 16) * 1000 // 255 for k in (0, 2, 4)))
+        for sel, bg in ((False, -1), (True, slot["sel"])):
+            for n in names:
+                pair = len(LOOK) + 1
+                curses.init_pair(pair, slot[n], bg)
+                LOOK[n, sel] = curses.color_pair(pair)
+        return
+    ansi = {"blue": curses.COLOR_BLUE, "green": curses.COLOR_GREEN, "yellow": curses.COLOR_YELLOW,
+            "red": curses.COLOR_RED, "magenta": curses.COLOR_MAGENTA}
+    for pair, (n, c) in enumerate(ansi.items(), 1):
+        curses.init_pair(pair, c, -1)
+        LOOK[n, False] = curses.color_pair(pair)
+    LOOK["muted", False] = LOOK["dim", False] = curses.A_DIM
+
+
+def look(name: str, sel: bool = False, bold: bool = False) -> int:
+    attr = LOOK.get((name, sel), curses.A_REVERSE if sel else LOOK.get((name, False), 0))
+    return attr | (curses.A_BOLD if bold else 0)
+
+
+def put(scr, y: int, x: int, s: str, attr: int = 0) -> int:
+    """Write inside the two-column side padding, cut with an ellipsis; returns the column after `s`."""
+    h, w = scr.getmaxyx()
+    room = w - 2 - x
+    if 0 <= y < h and room > 0:
+        scr.addnstr(y, x, s if len(s) <= room else s[:room - 1] + "…", room, attr)
+    return x + len(s)
+
+
+def select_row(scr, y: int) -> None:
+    """The selected row's background, with the blue bar at the left edge."""
+    h, w = scr.getmaxyx()
+    if 0 <= y < h and w > 4:
+        scr.addnstr(y, 1, " " * (w - 2), w - 2, look("fg", True))
+        scr.addnstr(y, 0, "▌", 1, look("blue"))
 
 
 # ---- server ---------------------------------------------------------------
@@ -243,8 +306,10 @@ class Model:
         if kind == "project":  # the task becomes the last step
             last = max([now, *(k.get("position") or 0 for k in self.kids(target))])
             return {"parent_id": target, "list_id": self.items[target]["list_id"], "position": last + 1000}
-        if kind == "none":
-            return {"parent_id": None, "position": now}
+        if kind == "none":  # out of a project: to single tasks, as "Not in a project"; a subtask stays in its list
+            tasks_id = self.me.get("tasks_id")
+            to = {"list_id": tasks_id} if tasks_id and (self.parent(i) or {}).get("kind") == "project" else {}
+            return {"parent_id": None, **to, "position": now}
         return {"list_id": target, **({"parent_id": None} if i.get("parent_id") else {})}
 
 
@@ -298,6 +363,7 @@ class App:
         self.project: str | None = None  # the project whose steps are open
         self.cur = 0
         self.msg = "" if cached else "Loading…"
+        self.help = False  # the full key list is shown
         self.lock = threading.Lock()
         self.dirty = True
 
@@ -310,7 +376,7 @@ class App:
                     self.model, self.loaded, self.msg = Model(data), True, ""
             except Failed as e:
                 with self.lock:
-                    self.msg = str(e)
+                    self.msg = Err(e)
             self.dirty = True
         threading.Thread(target=run, daemon=True).start()
 
@@ -320,7 +386,7 @@ class App:
                 fn()
                 self.msg = ok
             except Failed as e:
-                self.msg = f"Not saved: {e}"
+                self.msg = Err(f"Not saved: {e}")
             self.dirty = True
             self.refresh()
         threading.Thread(target=run, daemon=True).start()
@@ -361,106 +427,121 @@ class App:
         save_area(self.area)
 
     # drawing
+    def help_pairs(self) -> list[tuple[str, str]]:
+        listing = self.view == "projects" and not self.project
+        keys = [("⏎", "open"), ("e", "edit")] if listing else [("x", "done"), ("e", "edit"), ("d", "due"), ("m", "move")]
+        back = [("esc", "back")] if self.project else []
+        return [("j/k", "move"), *keys, ("a", "add"), *back, ("?", "keys"), ("q", "quit")]
+
+    def draw_header(self, scr):
+        w = scr.getmaxyx()[1]
+        x = put(scr, 1, 2, ICON, look("blue")) + 2
+        cn = self.counts()
+        for v, name, key in self.model.views():
+            x = put(scr, 1, x, name, look("blue", bold=True) if v == self.view else look("fg")) + 1
+            x = put(scr, 1, x, str(cn[v]), look("muted")) + 1
+            x = put(scr, 1, x, f"g{key}", look("dim")) + 3
+        if self.model.areas():
+            picked = next((a["name"] for a in self.model.areas() if a["key"] == self.area), "") or "All"
+            ax = max(x, w - 4 - len(picked))
+            put(scr, 1, put(scr, 1, ax, picked, look("muted")) + 1, "A", look("dim"))
+
     def draw(self, scr):
         scr.erase()
         h, w = scr.getmaxyx()
-        put = lambda y, x, s, a=0: scr.addnstr(y, x, s, max(0, w - x - 1), a) if 0 <= y < h and x < w - 1 else None  # noqa: E731
-        x = 1
-        cn = self.counts()
-        for v, name, key in self.model.views():
-            label = f" {name} {cn[v]} "
-            put(0, x, label, (curses.A_REVERSE | col(ACCENT) if v == self.view else 0) | curses.A_BOLD)
-            x += len(label)
-            put(0, x, f"g{key} ", curses.A_DIM)
-            x += 4
-        if self.model.areas():
-            picked = next((a["name"] for a in self.model.areas() if a["key"] == self.area), "")
-            label = f" {picked or 'All'} "
-            ax = max(x, w - len(label) - 3)
-            put(0, ax, label, curses.A_REVERSE | curses.A_BOLD | col(ACCENT) if picked else curses.A_DIM)
-            put(0, ax + len(label), "A", curses.A_DIM)
-        y = 1
+        if self.help:
+            put(scr, 1, 2, "Keys", look("fg", bold=True))
+            for y, (key, what) in enumerate(KEYS[:max(0, h - 4)], 3):
+                put(scr, y, 2, key, look("fg"))
+                put(scr, y, 18, what, look("muted"))
+            scr.refresh()
+            return
+        self.draw_header(scr)
+        top = 3
         ctxs = self.model.me.get("contexts") or []
         if self.view == "next" and ctxs:
             keys = context_keys(ctxs)
-            x = 1
+            x = 2
             for k, name in [("", "All"), *[(c["key"], c["name"]) for c in ctxs]]:
-                lbl = f" {name} "
-                put(1, x, lbl, curses.A_REVERSE | curses.A_BOLD | col(CONTEXT) if k == self.ctx else col(CONTEXT))
-                x += len(lbl)
+                x = put(scr, top, x, name, look("green", bold=True) if k == self.ctx else look("muted"))
                 letter = "a" if not k else keys.get(k)
                 if letter:
-                    put(1, x, f"c{letter} ", curses.A_DIM)
-                    x += 4
-            y = 2
+                    x = put(scr, top, x + 1, f"c{letter}", look("dim"))
+                x += 3
+            top += 2
         rs = self.rows()
         if self.project:
             pr = self.model.items[self.project]
-            put(1, 1, pr.get("name") or pr.get("text") or "", curses.A_BOLD | col(PROJECT))
-            y = 2
+            x = put(scr, top, 2, "─ ", look("dim"))
+            x = put(scr, top, x, pr.get("name") or pr.get("text") or "", look("muted"))
+            put(scr, top, x, " " + "─" * max(0, w - 3 - x), look("dim")) if x < w - 3 else None
+            top += 1
         self.cur = max(0, min(self.cur, len(rs) - 1))
-        top = y + 1
-        room = h - top - 1
+        room = max(1, h - 3 - top)  # a blank row, the help line and the bottom padding stay free
         start = max(0, self.cur - room + 1)
         if not rs and self.loaded:
-            put(top, 2, "Nothing here.", curses.A_DIM)
+            put(scr, top, 2, "Nothing here.", look("muted"))
         names = {c["key"]: c["name"] for c in ctxs}
         today = date.today().isoformat()
         for n, i in enumerate(rs[start:start + room]):
             sel = start + n == self.cur
-            p = self.model.parent(i)
-            line = ("› " if sel else "  ")
             yy = top + n
-            put(yy, 1, line, curses.A_BOLD | col(ACCENT) if sel else 0)
-            xx = 3
+            if sel:
+                select_row(scr, yy)
+            p = self.model.parent(i)
+            text = look("fg", sel, bold=sel)
             if self.view == "projects" and not self.project:
-                pn = i.get("name") or i.get("text") or ""
-                put(yy, xx, pn, curses.A_BOLD if sel else 0)
-                xx += len(pn) + 2
+                xx = put(scr, yy, 2, i.get("name") or i.get("text") or "", text) + 2
                 steps = [k for k in self.model.kids(i["id"]) if not k.get("done") and self.model.state(k) == "normal"]
-                put(yy, xx, str(len(steps)), curses.A_DIM)
-                xx += len(str(len(steps))) + 2
+                xx = put(scr, yy, xx, str(len(steps)), look("muted", sel)) + 2
                 if steps:
-                    put(yy, xx, steps[0].get("text") or "", col(PROJECT))
+                    put(scr, yy, xx, steps[0].get("text") or "", look("blue", sel))
                 continue
+            xx = 2
             if p and not self.project:
-                pn = (p.get("name") or p.get("text") or "") + " › "
-                put(yy, xx, pn, col(PROJECT))
-                xx += len(pn)
-            put(yy, xx, i.get("text") or "", curses.A_BOLD if sel else 0)
-            xx += len(i.get("text") or "") + 2
+                xx = put(scr, yy, xx, (p.get("name") or p.get("text") or "") + " › ", look("blue", sel))
+            xx = put(scr, yy, xx, i.get("text") or "", text) + 2
             extra = []
             if i.get("due"):
                 late = i["due"][:10] < today
-                extra.append((("late " if late else "") + i["due"][:10], col(LATE if late else DUE)))
+                extra.append((("late " if late else "") + i["due"][:10], "red" if late else "yellow"))
             if self.model.state(i) == "waiting":
-                extra.append(("waiting" + (f" {i['waiting_for']}" if i.get("waiting_for") else ""), col(WAITING)))
+                extra.append(("waiting" + (f" {i['waiting_for']}" if i.get("waiting_for") else ""), "magenta"))
             if self.project and self.model.state(i) == "later":
-                extra.append(("someday", curses.A_DIM))
+                extra.append(("someday", "muted"))
             if names.get(i.get("context")):
-                extra.append(("@" + names[i["context"]], col(CONTEXT)))
-            for t, a in extra:
-                put(yy, xx, t, a)
-                xx += len(t) + 2
-        put(h - 1, 1, self.msg or HELP, curses.A_DIM)
+                extra.append(("@" + names[i["context"]], "green"))
+            for t, colour in extra:
+                xx = put(scr, yy, xx, t, look(colour, sel)) + 2
+        if self.msg:
+            put(scr, h - 2, 2, self.msg, look("red" if isinstance(self.msg, Err) else "fg"))
+        else:
+            x = 2
+            for key, what in self.help_pairs():
+                x = put(scr, h - 2, put(scr, h - 2, x, key, look("fg")) + 1, what, look("muted")) + 2
         scr.refresh()
 
     def prompt(self, scr, label: str, initial: str = "") -> str | None:
-        """One-line editor on the bottom line; the stripped text, or None when cancelled with Esc."""
+        """One-line editor on the help line; the stripped text, or None when cancelled with Esc."""
         curses.curs_set(1)
         text, pos, off = initial, len(initial), 0
         while True:
             h, w = scr.getmaxyx()
-            room = max(1, w - 2 - len(label))
+            room = max(1, w - 4 - len(label))
             off = max(min(off, pos), pos - room + 1)  # scroll so the cursor stays visible
-            scr.move(h - 1, 0)
+            scr.move(h - 2, 0)
             scr.clrtoeol()
-            scr.addnstr(h - 1, 1, label + text[off:off + room], w - 2)
-            scr.move(h - 1, min(w - 1, 1 + len(label) + pos - off))
+            x = put(scr, h - 2, 2, label, look("muted"))
+            put(scr, h - 2, x, text[off:off + room], look("fg"))
+            scr.move(h - 2, min(w - 1, x + pos - off))
             scr.refresh()
             try:
                 ch = scr.get_wch()
             except curses.error:  # the 150 ms key timeout of the main loop
+                continue
+            if ch == curses.KEY_RESIZE:  # or the old prompt line stays where it was
+                with self.lock:
+                    self.draw(scr)
                 continue
             if ch in ("\n", "\r", curses.KEY_ENTER):
                 break
@@ -508,7 +589,7 @@ class App:
             return
         due = parse_due(text, date.today()) if text else None
         if text and not due:
-            self.msg = f"Not a date: {text}"
+            self.msg = Err(f"Not a date: {text}")
         elif due != (old or None):
             self.patch(i["id"], {"due": due}, f"Due {due}: {i.get('text')}" if due else f"No due date: {i.get('text')}")
 
@@ -520,26 +601,23 @@ class App:
         while True:
             found = [t for t in targets if fold(text) in fold(t[2])]
             cur = max(0, min(cur, len(found) - 1))
-            with self.lock:
-                self.draw(scr)
+            scr.erase()
             h, w = scr.getmaxyx()
-            put = lambda y, x, s, a=0: scr.addnstr(y, x, s, max(0, w - x - 1), a) if 0 <= y < h and x < w - 1 else None  # noqa: E731
-            for y in range(1, h):
-                scr.move(y, 0)
-                scr.clrtoeol()
-            put(1, 1, title, curses.A_BOLD)
-            room = max(1, h - 4)
+            put(scr, 1, 2, title, look("fg", bold=True))
+            room = max(1, h - 6)
             start = max(0, cur - room + 1)
             if not found:
-                put(3, 3, "No match.", curses.A_DIM)
+                put(scr, 3, 2, "No match.", look("muted"))
             for n, (kind, _, name) in enumerate(found[start:start + room]):
                 sel = start + n == cur
-                put(3 + n, 1, "› " if sel else "  ", curses.A_BOLD | col(ACCENT))
-                put(3 + n, 3, name, curses.A_BOLD if sel else 0)
-                put(3 + n, 5 + len(name), hints.get(kind, ""), curses.A_DIM)
-            line = "Move to: " + text[-max(1, w - 12):]
-            put(h - 1, 1, line)
-            scr.move(h - 1, min(w - 1, 1 + len(line)))
+                if sel:
+                    select_row(scr, 3 + n)
+                x = put(scr, 3 + n, 2, name, look("fg", sel, bold=sel)) + 2
+                put(scr, 3 + n, x, hints.get(kind, ""), look("muted", sel))
+            x = put(scr, h - 2, 2, "Move to: ", look("muted"))
+            shown = text[-max(1, w - x - 3):]
+            put(scr, h - 2, x, shown, look("fg"))
+            scr.move(h - 2, max(0, min(w - 1, x + len(shown))))
             scr.refresh()
             try:
                 ch = scr.get_wch()
@@ -573,7 +651,7 @@ class App:
         with self.lock:
             m = self.model
             if i["id"] not in m.items or (kind == "project" and target not in m.items):
-                self.msg = "Not moved: changed elsewhere"
+                self.msg = Err("Not moved: changed elsewhere")
                 return
             i = m.items[i["id"]]
             now = int(time.time() * 1000)
@@ -594,11 +672,7 @@ class App:
 
     def run(self, scr):
         curses.curs_set(0)
-        if curses.has_colors():
-            curses.use_default_colors()
-            for n, c in ((ACCENT, curses.COLOR_CYAN), (PROJECT, curses.COLOR_BLUE), (LATE, curses.COLOR_RED),
-                         (CONTEXT, curses.COLOR_GREEN), (WAITING, curses.COLOR_MAGENTA), (DUE, curses.COLOR_YELLOW)):
-                curses.init_pair(n, c, -1)
+        setup_colours()
         scr.timeout(150)
         self.refresh()
         pending = ""
@@ -612,6 +686,9 @@ class App:
             except curses.error:
                 continue
             self.dirty = True
+            if self.help:  # any key closes the key list
+                self.help = ch == curses.KEY_RESIZE
+                continue
             rs = self.rows()
             if pending:
                 k, pending = pending, ""
@@ -687,7 +764,7 @@ class App:
                 self.msg = "Refreshing…"
                 self.refresh()
             elif ch == "?":
-                self.msg = HELP
+                self.help, self.msg = True, ""
 
 
 def login(server: str) -> None:
@@ -702,7 +779,7 @@ def login(server: str) -> None:
 
 
 def bar_status(server: str, token: str | None) -> None:
-    """Print the Today count as Waybar JSON (custom module, `return-type: json`)."""
+    """Print the bar icon and counts as Waybar JSON (custom module, `return-type: json`)."""
     data = None
     if token:
         try:
@@ -715,13 +792,12 @@ def bar_status(server: str, token: str | None) -> None:
         return
     m = Model(data)
     n = {v: len(m.view(v)) for v, _, _ in VIEWS}
-    # the number: Today when that screen is on, else the Inbox; yellow while something is due
-    shown = n["today"] if m.me.get("today_on") else n["inbox"]
     tip = "  ".join(f"{name} {n[v]}" for v, name, _ in m.views())
     if not m.me.get("today_on") and n["today"]:
         tip += f"\nDue {n['today']}"
-    print(json.dumps({"text": f"\U000f0752 {shown}" if shown else "\U000f0752", "tooltip": tip,
-                      "class": "due" if n["today"] else "clear"}))
+    # the icon only; the colour says whether something is due or waits in the Inbox
+    cls = "due" if n["today"] else "inbox" if n["inbox"] else "clear"
+    print(json.dumps({"text": ICON, "tooltip": tip, "class": cls}))
 
 
 def main(argv: list[str] | None = None) -> None:
