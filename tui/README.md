@@ -23,10 +23,10 @@ The sections need an admin user and the private (tailnet) address. The server re
 
 ## `jd`: tasks
 
-`jd` shows Inbox, Today and Next in the terminal, with the app's keys: `j`/`k`, `x` tick, `a` add to the Inbox,
+`jd` shows Inbox and Next (and Today when it is on in the app) in the terminal, with the app's keys: `j`/`k`, `x` tick, `a` add to the Inbox,
 `g i`/`g t`/`g n` screens (also `h`/`l`), `c` + letter for a context on Next (`c a` all), `r` refresh, `q` or Esc quit.
 It uses the standard library only, so it opens at once: it shows the last download and refreshes in the background.
-`jd --bar` prints the Today count for a Waybar custom module (`return-type: json`); jd sends signal 20 on quit.
+`jd --bar` prints the Today count (the Inbox count when Today is off) for a Waybar custom module (`return-type: json`); jd sends signal 20 on quit.
 Sign in once with `jd login` (same address and token files as above). Editing, projects and lists stay in the app.
 
 Tests: `cd tui && uv run pytest -q`.

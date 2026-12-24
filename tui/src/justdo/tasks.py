@@ -34,7 +34,7 @@ def col(n: int) -> int:
     return curses.color_pair(n) if curses.has_colors() else 0
 
 
-HELP = "j/k move  x tick  a add  g i/t/n screen  c+letter context  r refresh  q quit"
+HELP = "j/k move  x tick  a add  g i/n screen  c+letter context  r refresh  q quit"
 
 
 # ---- server ---------------------------------------------------------------
@@ -76,7 +76,7 @@ def download(server: str, token: str) -> dict:
     s = call(server, token, "POST", "/api/sync", {"since": 0, "pull": True, "changes": []}, timeout=30)
     keep = set(s.get("list_ids") or [])
     data = {
-        "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name")},
+        "me": {k: me.get(k) for k in ("id", "contexts", "tasks_id", "display_name", "today_on")},
         "lists": [l for l in s.get("lists", []) if not l.get("deleted") and l["id"] in keep],
         "items": [i for i in s.get("items", []) if not i.get("deleted") and not i.get("done")],
     }
@@ -155,6 +155,10 @@ class Model:
         own = bool(l) and (l["id"] == self.me.get("tasks_id") or l["id"] == self.inbox_id())
         return self.task_list(i) and not self.parent(i) and own and (i.get("kind") == "project" or bool(self.kids(i["id"])))
 
+    def views(self) -> list[tuple]:
+        """The screens, as in the app: Today only when the user turned it on."""
+        return [v for v in VIEWS if v[0] != "today" or self.me.get("today_on")]
+
     def view(self, name: str) -> list[dict]:
         order = lambda i: (i.get("position") or 0, i.get("created_at") or 0)  # noqa: E731
         if name == "inbox":
@@ -223,7 +227,7 @@ class App:
         return rs
 
     def counts(self):
-        return {v: len(self.model.view(v)) for v, _, _ in VIEWS}
+        return {v: len(self.model.view(v)) for v, _, _ in self.model.views()}
 
     # drawing
     def draw(self, scr):
@@ -232,7 +236,7 @@ class App:
         put = lambda y, x, s, a=0: scr.addnstr(y, x, s, max(0, w - x - 1), a) if 0 <= y < h and x < w - 1 else None  # noqa: E731
         x = 1
         cn = self.counts()
-        for v, name, key in VIEWS:
+        for v, name, key in self.model.views():
             label = f" {name} {cn[v]} "
             put(0, x, label, (curses.A_REVERSE | col(ACCENT) if v == self.view else 0) | curses.A_BOLD)
             x += len(label)
@@ -336,7 +340,7 @@ class App:
                 if k == "g":
                     if ch == "g":
                         self.cur = 0
-                    for v, _, key in VIEWS:
+                    for v, _, key in self.model.views():
                         if ch == key:
                             self.view, self.cur = v, 0
                 elif k == "c" and self.view == "next":
@@ -357,9 +361,10 @@ class App:
             elif ch == "G":
                 self.cur = len(rs) - 1
             elif ch in ("l", "\t", curses.KEY_RIGHT, "h", curses.KEY_LEFT, curses.KEY_BTAB):
-                n = [v for v, _, _ in VIEWS].index(self.view)
+                vs = [v for v, _, _ in self.model.views()]
+                n = vs.index(self.view) if self.view in vs else 0
                 d = -1 if ch in ("h", curses.KEY_LEFT, curses.KEY_BTAB) else 1
-                self.view, self.cur = VIEWS[(n + d) % len(VIEWS)][0], 0
+                self.view, self.cur = vs[(n + d) % len(vs)], 0
             elif ch in ("x", " ") and rs:
                 i = rs[self.cur]
                 with self.lock:
@@ -407,8 +412,12 @@ def bar_status(server: str, token: str | None) -> None:
         return
     m = Model(data)
     n = {v: len(m.view(v)) for v, _, _ in VIEWS}
-    print(json.dumps({"text": f"\u2713 {n['today']}" if n["today"] else "\u2713",
-                      "tooltip": f"Today {n['today']}  Inbox {n['inbox']}  Next {n['next']}",
+    # the number: Today when that screen is on, else the Inbox; yellow while something is due
+    shown = n["today"] if m.me.get("today_on") else n["inbox"]
+    tip = "  ".join(f"{name} {n[v]}" for v, name, _ in m.views())
+    if not m.me.get("today_on") and n["today"]:
+        tip += f"\nDue {n['today']}"
+    print(json.dumps({"text": f"\u2713 {shown}" if shown else "\u2713", "tooltip": tip,
                       "class": "due" if n["today"] else "clear"}))
 
 
